@@ -49,6 +49,8 @@ const verifyAuditChain = async () => {
         document: event.document ? String(event.document) : null,
         timestamp: new Date(event.timestamp).toISOString(),
         previousHash: event.previousHash,
+        ...(event.recipient ? { recipient: String(event.recipient) } : {}),
+        ...(event.permission ? { permission: event.permission } : {}),
       };
 
       // Recalculate event hash

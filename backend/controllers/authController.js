@@ -1,5 +1,6 @@
 const bcrypt = require("bcrypt");
 const User = require("../models/User");
+const { appendAuditEvent } = require("../services/auditService");
 
 // Create a fresh server-side session
 const establishSession = (req, userId) => {
@@ -66,7 +67,6 @@ const register = async (req, res) => {
         id: user._id,
         name: user.name,
         email: user.email,
-        role: user.role,
       },
     });
   } catch (error) {
@@ -88,6 +88,7 @@ const register = async (req, res) => {
 
 // LOGIN
 const login = async (req, res) => {
+  let sessionEstablished = false;
   try {
     const { email, password } = req.body;
 
@@ -110,6 +111,8 @@ const login = async (req, res) => {
     }
 
     await establishSession(req, user._id);
+    sessionEstablished = true;
+    await appendAuditEvent({ actor: user._id, action: "LOGIN" });
 
     return res.status(200).json({
       success: true,
@@ -118,10 +121,13 @@ const login = async (req, res) => {
         id: user._id,
         name: user.name,
         email: user.email,
-        role: user.role,
       },
     });
   } catch (error) {
+    if (sessionEstablished && req.session) {
+      req.session.destroy(() => {});
+      res.clearCookie("encriva.sid");
+    }
     console.error("Login error:", error.message);
 
     return res.status(500).json({
@@ -160,9 +166,7 @@ const getCurrentUser = async (req, res) => {
       });
     }
 
-    const user = await User.findById(req.session.userId).select(
-      "name email role"
-    );
+    const user = await User.findById(req.session.userId).select("name email");
 
     if (!user) {
       return res.status(401).json({

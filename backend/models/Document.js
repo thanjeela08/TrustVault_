@@ -32,6 +32,16 @@ const documentSchema = new mongoose.Schema(
       required: true,
       min: 1,
     },
+    sha256: {
+      type: String,
+      match: /^[a-f0-9]{64}$/,
+      default: null,
+    },
+    deletedAt: {
+      type: Date,
+      default: null,
+      index: true,
+    },
   },
   {
     timestamps: true,

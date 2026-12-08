@@ -2,12 +2,15 @@ const express = require("express");
 const router = express.Router();
 
 const requireAuth = require("../middleware/authMiddleware");
-const requireAdmin = require("../middleware/adminMiddleware");
 
 const {
   verifyAuditLogs,
+  getAuditEvents,
+  getDocumentActivity,
 } = require("../controllers/auditController");
 
-router.get("/verify", requireAuth, requireAdmin, verifyAuditLogs);
+router.get("/events", requireAuth, getAuditEvents);
+router.get("/documents/:documentId/activity", requireAuth, getDocumentActivity);
+router.get("/verify", requireAuth, verifyAuditLogs);
 
 module.exports = router;

@@ -25,6 +25,16 @@ const auditLogSchema = new mongoose.Schema({
     default: null,
     index: true,
   },
+  recipient: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: "User",
+    default: null,
+  },
+  permission: {
+    type: String,
+    enum: ["view", "download", null],
+    default: null,
+  },
   timestamp: {
     type: Date,
     required: true,

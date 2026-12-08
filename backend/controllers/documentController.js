@@ -1,13 +1,31 @@
 
 const Document = require("../models/Document");
-const { uploadDocument,downloadDocument } = require("../services/storageService");
+const { uploadDocument, downloadDocument, deleteDocument: deleteStoredDocument } = require("../services/storageService");
 const { appendAuditEvent } = require("../services/auditService");
 const mongoose = require("mongoose");
 const User = require("../models/User");
 const Share = require("../models/Share");
+const { compareSha256 } = require("../services/documentIntegrityService");
+
+const retrieveVerifiedFile = async (document) => {
+  const fileBuffer = await downloadDocument(document.storageKey);
+  const verification = compareSha256(fileBuffer, document.sha256);
+  if (verification.status === "unverified") {
+    // Preserve access to historical files while keeping their integrity status explicit.
+    return fileBuffer;
+  }
+  if (!verification.valid) {
+    const error = new Error("Security warning: document checksum mismatch detected");
+    error.status = 409;
+    error.code = "INTEGRITY_MISMATCH";
+    throw error;
+  }
+  return fileBuffer;
+};
 
 const uploadFile = async (req, res) => {
   let storageKey;
+  let createdDocument;
 
   try {
     // Check whether a file was provided.
@@ -29,7 +47,9 @@ const uploadFile = async (req, res) => {
       storageKey: uploadedFile.storageKey,
       mimeType: uploadedFile.mimeType,
       size: uploadedFile.size,
+      sha256: uploadedFile.sha256,
     });
+    createdDocument = document;
 
     // Record the successful upload in the audit chain.
     await appendAuditEvent({
@@ -47,10 +67,18 @@ const uploadFile = async (req, res) => {
         mimeType: document.mimeType,
         size: document.size,
         uploadedAt: document.createdAt,
+        integrityStatus: "checksum_stored",
       },
     });
   } catch (error) {
     // Remove the stored file if a later database or audit operation fails.
+    if (createdDocument) {
+      try {
+        await Document.findByIdAndDelete(createdDocument._id);
+      } catch (cleanupError) {
+        console.error("Document metadata cleanup failed:", cleanupError.message);
+      }
+    }
     if (storageKey) {
       try {
         const supabase = require("../config/supabase");
@@ -82,14 +110,24 @@ const getOwnedDocuments = async (req, res) => {
     // Fetch only documents belonging to the logged-in user.
     const documents = await Document.find({
       owner: req.user._id,
+      deletedAt: null,
     })
-      .select("originalName mimeType size createdAt")
+      .select("originalName mimeType size createdAt sha256")
       .sort({ createdAt: -1 });
+
+    const formattedDocuments = documents.map((document) => ({
+      _id: document._id,
+      originalName: document.originalName,
+      mimeType: document.mimeType,
+      size: document.size,
+      createdAt: document.createdAt,
+      integrityStatus: document.sha256 ? "checksum_stored" : "unverified",
+    }));
 
     return res.status(200).json({
       success: true,
       count: documents.length,
-      documents,
+      documents: formattedDocuments,
     });
   } catch (error) {
     console.error("Fetch documents error:", error.message);
@@ -98,6 +136,38 @@ const getOwnedDocuments = async (req, res) => {
       success: false,
       message: "Failed to retrieve documents",
     });
+  }
+};
+
+const deleteDocument = async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: "Invalid document ID" });
+    }
+    const document = await Document.findOne({
+      _id: req.params.id,
+      owner: req.user._id,
+      deletedAt: null,
+    });
+    if (!document) {
+      return res.status(404).json({ success: false, message: "Document not found" });
+    }
+
+    // Hide it from all access routes before removing the private storage object.
+    document.deletedAt = new Date();
+    await document.save();
+    try {
+      await deleteStoredDocument(document.storageKey);
+    } catch (storageError) {
+      document.deletedAt = null;
+      await document.save();
+      throw storageError;
+    }
+
+    return res.status(200).json({ success: true, message: "Document deleted successfully" });
+  } catch (error) {
+    console.error("Delete document error:", error.message);
+    return res.status(500).json({ success: false, message: "Unable to delete document" });
   }
 };
 
@@ -128,6 +198,7 @@ const shareDocument = async (req, res) => {
     const document = await Document.findOne({
       _id: id,
       owner: req.user._id,
+      deletedAt: null,
     });
 
     if (!document) {
@@ -180,11 +251,13 @@ const shareDocument = async (req, res) => {
       status: "active",
     });
 
-    // Record the sharing event
+    // Record the sharing event, including the affected recipient and permission.
     await appendAuditEvent({
       actor: req.user._id,
       action: "SHARE",
       document: document._id,
+      recipient: recipient._id,
+      permission,
     });
 
     return res.status(201).json({
@@ -223,12 +296,12 @@ const getSharedDocuments = async (req, res) => {
       sharedWith: req.user._id,
       status: "active",
     })
-      .populate("document", "originalName mimeType size createdAt")
+      .populate("document", "originalName mimeType size createdAt sha256 deletedAt")
       .populate("owner", "name email")
       .sort({ createdAt: -1 });
 
     const documents = shares
-      .filter((share) => share.document)
+      .filter((share) => share.document && !share.document.deletedAt)
       .map((share) => ({
         shareId: share._id,
         documentId: share.document._id,
@@ -236,6 +309,7 @@ const getSharedDocuments = async (req, res) => {
         mimeType: share.document.mimeType,
         size: share.document.size,
         uploadedAt: share.document.createdAt,
+        integrityStatus: share.document.sha256 ? "checksum_stored" : "unverified",
         owner: share.owner
           ? {
               name: share.owner.name,
@@ -274,7 +348,7 @@ const viewDocument = async (req, res) => {
     }
 
     // Find the document
-    const document = await Document.findById(id);
+    const document = await Document.findOne({ _id: id, deletedAt: null });
 
     if (!document) {
       return res.status(404).json({
@@ -304,7 +378,7 @@ const viewDocument = async (req, res) => {
     }
 
     // Retrieve the file from private Supabase storage
-    const fileBuffer = await downloadDocument(document.storageKey);
+    const fileBuffer = await retrieveVerifiedFile(document);
 
     // Record successful viewing in the audit log
     await appendAuditEvent({
@@ -328,9 +402,10 @@ const viewDocument = async (req, res) => {
   } catch (error) {
     console.error("View document error:", error.message);
 
-    return res.status(500).json({
+    return res.status(error.status || 500).json({
       success: false,
-      message: "Failed to view document",
+      message: error.status ? error.message : "Failed to view document",
+      code: error.code,
     });
   }
 };
@@ -348,7 +423,7 @@ const downloadFile = async (req, res) => {
     }
 
     // Find the document
-    const document = await Document.findById(id);
+    const document = await Document.findOne({ _id: id, deletedAt: null });
 
     if (!document) {
       return res.status(404).json({
@@ -378,7 +453,7 @@ const downloadFile = async (req, res) => {
     }
 
     // Retrieve file from private Supabase storage
-    const fileBuffer = await downloadDocument(document.storageKey);
+    const fileBuffer = await retrieveVerifiedFile(document);
 
     // Record successful download
     await appendAuditEvent({
@@ -402,14 +477,17 @@ const downloadFile = async (req, res) => {
   } catch (error) {
     console.error("Download document error:", error.message);
 
-    return res.status(500).json({
+    return res.status(error.status || 500).json({
       success: false,
-      message: "Failed to download document",
+      message: error.status ? error.message : "Failed to download document",
+      code: error.code,
     });
   }
 };
 
 const revokeShare = async (req, res) => {
+  let share;
+  let previousRevokedAt;
   try {
     const { id, shareId } = req.params;
 
@@ -425,7 +503,7 @@ const revokeShare = async (req, res) => {
     }
 
     // Find an active share belonging to a document owned by this user
-    const share = await Share.findOne({
+    share = await Share.findOne({
       _id: shareId,
       document: id,
       owner: req.user._id,
@@ -441,6 +519,7 @@ const revokeShare = async (req, res) => {
 
     // Revoke access
     share.status = "revoked";
+    previousRevokedAt = share.revokedAt;
     share.revokedAt = new Date();
 
     await share.save();
@@ -450,6 +529,8 @@ const revokeShare = async (req, res) => {
       actor: req.user._id,
       action: "REVOKE",
       document: share.document,
+      recipient: share.sharedWith,
+      permission: share.permission,
     });
 
     return res.status(200).json({
@@ -462,6 +543,15 @@ const revokeShare = async (req, res) => {
       },
     });
   } catch (error) {
+    if (share) {
+      try {
+        share.status = "active";
+        share.revokedAt = previousRevokedAt || null;
+        await share.save();
+      } catch (rollbackError) {
+        console.error("Revoke rollback failed:", rollbackError.message);
+      }
+    }
     console.error("Revoke share error:", error.message);
 
     return res.status(500).json({
@@ -471,20 +561,46 @@ const revokeShare = async (req, res) => {
   }
 };
 
+const verifyDocumentIntegrity = async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: "Invalid document ID" });
+    }
+    const document = await Document.findOne({ _id: req.params.id, owner: req.user._id, deletedAt: null });
+    if (!document) return res.status(404).json({ success: false, message: "Document not found" });
+    if (!document.sha256) {
+      return res.status(200).json({ success: true, status: "unverified", message: "No original checksum is stored for this document." });
+    }
+    const verification = compareSha256(await downloadDocument(document.storageKey), document.sha256);
+    if (verification.status === "unverified") {
+      return res.status(200).json({ success: true, status: "unverified", message: "No original checksum is stored for this document." });
+    }
+    const valid = verification.valid;
+    return res.status(valid ? 200 : 409).json({
+      success: valid,
+      status: valid ? "verified" : "mismatch",
+      message: valid ? "Document integrity verified." : "Security warning: the stored file does not match its original checksum.",
+    });
+  } catch (error) {
+    console.error("Integrity verification error:", error.message);
+    return res.status(error.status || 500).json({ success: false, status: error.code || "error", message: error.status ? error.message : "Unable to verify document integrity" });
+  }
+};
+
 
 const getMyShares = async (req, res) => {
   try {
     const shares = await Share.find({
       owner: req.user._id,
     })
-      .populate("document", "originalName mimeType size")
+      .populate("document", "originalName mimeType size deletedAt")
       .populate("sharedWith", "name email")
       .sort({ createdAt: -1 });
 
     const formattedShares = shares.map((share) => ({
       shareId: share._id,
-      documentId: share.document?._id || null,
-      documentName: share.document?.originalName || "Document unavailable",
+      documentId: share.document && !share.document.deletedAt ? share.document._id : null,
+      documentName: share.document?.deletedAt ? "Deleted document" : share.document?.originalName || "Document unavailable",
       mimeType: share.document?.mimeType || null,
       size: share.document?.size || 0,
       recipient: share.sharedWith
@@ -494,7 +610,7 @@ const getMyShares = async (req, res) => {
           }
         : null,
       permission: share.permission,
-      status: share.status,
+      status: share.document?.deletedAt ? "deleted" : share.status,
       sharedAt: share.createdAt,
     }));
 
@@ -517,10 +633,12 @@ const getMyShares = async (req, res) => {
 module.exports = {
   uploadFile,
   getOwnedDocuments,
+  deleteDocument,
   shareDocument,
   getSharedDocuments,
   getMyShares,
   viewDocument,
   downloadFile,
-  revokeShare
+  revokeShare,
+  verifyDocumentIntegrity,
 };

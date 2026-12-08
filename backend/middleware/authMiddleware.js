@@ -13,7 +13,7 @@ const requireAuth = async (req, res, next) => {
 
     // Verify that the user still exists
     const user = await User.findById(req.session.userId)
-      .select("name email role");
+      .select("name email");
 
     if (!user) {
       req.session.destroy(() => {});

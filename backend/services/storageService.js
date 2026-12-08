@@ -1,6 +1,7 @@
 
 const supabase = require("../config/supabase");
 const { randomUUID } = require("crypto");
+const { calculateSha256 } = require("./documentIntegrityService");
 
 const uploadDocument = async (file) => {
   // Verify the actual file contents
@@ -38,6 +39,7 @@ const uploadDocument = async (file) => {
     storageKey,
     mimeType: detectedType.mime,
     size: file.size,
+    sha256: calculateSha256(file.buffer),
   };
 };
 
@@ -59,4 +61,11 @@ const downloadDocument = async (storageKey) => {
   return buffer;
 };
 
-module.exports = { uploadDocument, downloadDocument };
+const deleteDocument = async (storageKey) => {
+  const { error } = await supabase.storage
+    .from(process.env.SUPABASE_BUCKET)
+    .remove([storageKey]);
+  if (error) throw new Error(`Storage delete failed: ${error.message}`);
+};
+
+module.exports = { uploadDocument, downloadDocument, deleteDocument };

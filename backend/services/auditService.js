@@ -5,7 +5,7 @@ const crypto = require("crypto");
 const AuditLog = require("../models/AuditLog");
 const AuditHead = require("../models/AuditHead");
 
-const appendAuditEvent = async ({ actor, action, document = null }) => {
+const appendAuditEvent = async ({ actor, action, document = null, recipient = null, permission = null }) => {
   // Ensure the audit chain has an initial head.
   await AuditHead.updateOne(
     { _id: "global" },
@@ -42,6 +42,8 @@ const appendAuditEvent = async ({ actor, action, document = null }) => {
         document: document ? String(document) : null,
         timestamp: timestamp.toISOString(),
         previousHash,
+        ...(recipient ? { recipient: String(recipient) } : {}),
+        ...(permission ? { permission } : {}),
       };
 
       const eventHash = crypto

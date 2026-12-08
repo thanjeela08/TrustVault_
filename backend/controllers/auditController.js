@@ -3,25 +3,44 @@ const AuditLog = require("../models/AuditLog");
 const Document = require("../models/Document");
 const Share = require("../models/Share");
 const mongoose = require("mongoose");
+const { appendAuditEvent } = require("../services/auditService");
 
-const formatEvent = (event) => ({
+const formatEvent = (event, documentNames = new Map()) => {
+  const documentId = event.document?._id || event.document;
+  return ({
   id: event._id,
   actor: event.actor ? { id: event.actor._id, name: event.actor.name, email: event.actor.email } : null,
   action: event.action,
-  document: event.document ? { id: event.document._id, name: event.document.originalName } : null,
+  document: documentId ? { id: String(documentId), name: event.document?.originalName || documentNames.get(String(documentId)) || "Deleted document" } : null,
   recipient: event.recipient ? { name: event.recipient.name, email: event.recipient.email } : null,
   permission: event.permission || null,
+  attemptedAction: event.attemptedAction || null,
   timestamp: event.timestamp,
-});
+  });
+};
+
+const getDocumentNames = async (events) => {
+  const ids = [...new Set(events.map((event) => String(event.document?._id || event.document || "")).filter(Boolean))];
+  if (!ids.length) return new Map();
+  const documents = await Document.find({ _id: { $in: ids } }).select("_id originalName").lean();
+  return new Map(documents.map((document) => [String(document._id), document.originalName]));
+};
 
 const getAuditEvents = async (req, res) => {
   try {
     const ownedIds = await Document.find({ owner: req.user._id }).distinct("_id");
+    const deletedOwnedIds = await AuditLog.distinct("document", {
+      actor: req.user._id,
+      action: "DELETE",
+    });
+    const visibleDocumentIds = [...new Set([...ownedIds, ...deletedOwnedIds].map(String))];
     const query = {
-      $or: [{ document: { $in: ownedIds } }, { action: "LOGIN", actor: req.user._id }],
-      $nor: [{ actor: req.user._id, action: { $in: ["VIEW", "LOGIN"] } }],
+      $or: [
+        { document: { $in: visibleDocumentIds } },
+        { actor: req.user._id },
+      ],
     };
-    if (req.query.action && ["LOGIN", "UPLOAD", "SHARE", "REVOKE", "VIEW", "DOWNLOAD"].includes(req.query.action.toUpperCase())) {
+    if (req.query.action && ["LOGIN", "UPLOAD", "SHARE", "REVOKE", "VIEW", "DOWNLOAD", "DELETE", "DENIED_ACCESS"].includes(req.query.action.toUpperCase())) {
       query.action = req.query.action.toUpperCase();
     }
     if (req.query.document) {
@@ -41,7 +60,6 @@ const getAuditEvents = async (req, res) => {
     }
     const events = await AuditLog.find(query)
       .populate("actor", "name email")
-      .populate("document", "originalName")
       .populate("recipient", "name email")
       .sort({ timestamp: -1, sequence: -1 })
       .limit(500)
@@ -76,7 +94,8 @@ const getAuditEvents = async (req, res) => {
         }
       }
     }
-    return res.json({ success: true, events: events.map(formatEvent) });
+    const documentNames = await getDocumentNames(events);
+    return res.json({ success: true, events: events.map((event) => formatEvent(event, documentNames)) });
   } catch (error) {
     console.error("Audit history error:", error.message);
     return res.status(500).json({ success: false, message: "Unable to retrieve audit history" });
@@ -87,7 +106,15 @@ const getDocumentActivity = async (req, res) => {
   try {
     if (!mongoose.Types.ObjectId.isValid(req.params.documentId)) return res.status(400).json({ success: false, message: "Invalid document ID" });
     const document = await Document.findOne({ _id: req.params.documentId, owner: req.user._id }).select("_id originalName");
-    if (!document) return res.status(404).json({ success: false, message: "Document not found" });
+    if (!document) {
+      await appendAuditEvent({
+        actor: req.user._id,
+        action: "DENIED_ACCESS",
+        document: req.params.documentId,
+        attemptedAction: "ACTIVITY",
+      });
+      return res.status(404).json({ success: false, message: "Document not found" });
+    }
     const events = await AuditLog.find({ document: document._id })
       .populate("actor", "name email")
       .populate("document", "originalName")

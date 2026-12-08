@@ -4,8 +4,31 @@ const crypto = require("crypto");
 
 const AuditLog = require("../models/AuditLog");
 const AuditHead = require("../models/AuditHead");
+const { writeAuditCheckpoint } = require("./auditAnchorService");
 
-const appendAuditEvent = async ({ actor, action, document = null, recipient = null, permission = null }) => {
+const synchronizeAuditCheckpoints = async () => {
+  const head = await AuditHead.findById("global").lean();
+  if (!head) return;
+  const anchoredSequence = head.anchoredSequence || 0;
+  if (anchoredSequence >= head.sequence) return;
+
+  const pending = await AuditLog.find({
+    sequence: { $gt: anchoredSequence, $lte: head.sequence },
+  }).sort({ sequence: 1 }).lean();
+
+  for (const event of pending) {
+    await writeAuditCheckpoint(event);
+    await AuditHead.updateOne(
+      { _id: "global" },
+      { $max: { anchoredSequence: event.sequence } }
+    );
+  }
+  if (pending.length !== head.sequence - anchoredSequence) {
+    throw new Error("Audit checkpoints cannot be synchronized because the event sequence has a gap");
+  }
+};
+
+const appendAuditEvent = async ({ actor, action, document = null, recipient = null, permission = null, attemptedAction = null }) => {
   // Ensure the audit chain has an initial head.
   await AuditHead.updateOne(
     { _id: "global" },
@@ -13,6 +36,7 @@ const appendAuditEvent = async ({ actor, action, document = null, recipient = nu
       $setOnInsert: {
         sequence: 0,
         currentHash: "GENESIS",
+        anchoredSequence: 0,
       },
     },
     { upsert: true }
@@ -44,6 +68,7 @@ const appendAuditEvent = async ({ actor, action, document = null, recipient = nu
         previousHash,
         ...(recipient ? { recipient: String(recipient) } : {}),
         ...(permission ? { permission } : {}),
+        ...(attemptedAction ? { attemptedAction } : {}),
       };
 
       const eventHash = crypto
@@ -83,10 +108,11 @@ const appendAuditEvent = async ({ actor, action, document = null, recipient = nu
       savedEvent = event;
     });
 
+    await synchronizeAuditCheckpoints();
     return savedEvent;
   } finally {
     await session.endSession();
   }
 };
 
-module.exports = { appendAuditEvent };
+module.exports = { appendAuditEvent, synchronizeAuditCheckpoints };

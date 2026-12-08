@@ -1,7 +1,7 @@
 
 
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   ShieldCheck,
   ArrowLeft,
@@ -13,6 +13,7 @@ import api from "../services/api";
 import "./Register.css";
 
 function Register() {
+  const navigate = useNavigate();
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
@@ -93,7 +94,22 @@ function Register() {
     setError("Passwords do not match.");
     return;
   }
+
+  setLoading(true);
+  try {
+    const response = await api.post("/auth/register", { name, email, password: formData.password });
+    setSuccess(response.data.message || "Account created successfully.");
+    navigate("/dashboard", { replace: true });
+  } catch (requestError) {
+    setError(
+      requestError.response?.data?.message ||
+      "Unable to create your account. Check your connection and try again."
+    );
+  } finally {
+    setLoading(false);
   }
+  };
+
   return (
     <main className="auth-page">
       <section className="auth-visual">

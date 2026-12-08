@@ -64,6 +64,7 @@ function Dashboard() {
   const fileInputRef = useRef(null);
  const [myShares, setMyShares] = useState([]);
 const [revokingShareId, setRevokingShareId] = useState("");
+const [revokeTarget, setRevokeTarget] = useState(null);
 const [auditEvents, setAuditEvents] = useState([]);
 const [auditAction, setAuditAction] = useState("");
 const [auditDocument, setAuditDocument] = useState("");
@@ -144,9 +145,9 @@ const [loggingOut, setLoggingOut] = useState(false);
 
   useEffect(() => {
     if (!message.text) return undefined;
-    const timeout = window.setTimeout(() => setMessage({ type: "", text: "" }), 5000);
+    const timeout = window.setTimeout(() => setMessage({ type: "", text: "" }), 3000);
     return () => window.clearTimeout(timeout);
-  }, [message.text]);
+  }, [message.text, message.type]);
 
   // Refresh document lists.
   const refreshDocuments = async () => {
@@ -318,13 +319,9 @@ const filteredMyShares = useMemo(() => {
   }
 };
 
-  const handleRevoke = async (documentId, shareId) => {
-  const confirmed = window.confirm(
-    "Are you sure you want to revoke this user's access?"
-  );
-
-  if (!confirmed) return;
-
+  const handleRevoke = async () => {
+  if (!revokeTarget) return;
+  const { documentId, shareId } = revokeTarget;
   try {
     setRevokingShareId(shareId);
 
@@ -344,6 +341,7 @@ const filteredMyShares = useMemo(() => {
       type: "success",
       text: response.data.message || "Document access revoked successfully.",
     });
+    setRevokeTarget(null);
   } catch (error) {
     setMessage({
       type: "error",
@@ -430,9 +428,7 @@ const filteredMyShares = useMemo(() => {
       setDeletingDocumentId(pendingDelete.id);
       const response = await api.delete(`/documents/${pendingDelete.id}`);
       setDocuments((current) => current.filter((document) => document._id !== pendingDelete.id));
-      setMyShares((current) => current.map((share) => share.documentId === pendingDelete.id
-        ? { ...share, documentId: null, documentName: "Deleted document" }
-        : share));
+      setMyShares((current) => current.filter((share) => share.documentId !== pendingDelete.id));
       setPendingDelete(null);
       setMessage({ type: "success", text: response.data.message || "Document deleted successfully." });
       refreshDocuments().catch(() => {});
@@ -460,15 +456,6 @@ const filteredMyShares = useMemo(() => {
   }, [auditAction, auditDocument, auditFrom, auditTo]);
 
   useEffect(() => { if (activeTab === "audit") loadAuditEvents(); }, [activeTab, loadAuditEvents]);
-
-  const verifyAuditChain = async () => {
-    try {
-      const response = await api.get("/audit/verify");
-      setMessage({ type: "success", text: response.data.message });
-    } catch (error) {
-      setMessage({ type: "error", text: error.response?.data?.details || error.response?.data?.message || "Audit-chain verification failed." });
-    }
-  };
 
   const getFileIcon = (mimeType) => {
     return mimeType?.startsWith("image/") ? (
@@ -727,7 +714,7 @@ const filteredMyShares = useMemo(() => {
             </div>
 
             
-<button
+{activeTab !== "audit" && <button
   className="dashboard-upload-button"
   onClick={() =>
     activeTab === "my-shares"
@@ -747,7 +734,7 @@ const filteredMyShares = useMemo(() => {
     : uploading
       ? "Uploading..."
       : "Upload document"}
-</button>
+</button>}
 
 
             <input
@@ -950,7 +937,7 @@ const filteredMyShares = useMemo(() => {
               <button
                 className="revoke-access-button"
                 disabled={share.status !== "active" || revokingShareId === share.shareId || !share.documentId}
-                onClick={() => handleRevoke(share.documentId, share.shareId)}
+                onClick={() => setRevokeTarget({ documentId: share.documentId, shareId: share.shareId, recipient: share.recipient?.name || "this user", documentName: share.documentName })}
               >
                 {revokingShareId === share.shareId
                   ? "Revoking..."
@@ -968,25 +955,28 @@ const filteredMyShares = useMemo(() => {
 
 {activeTab === "audit" && (
   <section className="dashboard-panel">
-    <div className="panel-heading"><div><h2>Audit history</h2><p>Actual events recorded in TrustVault</p></div><button type="button" className="panel-link" onClick={verifyAuditChain}>Verify audit chain</button></div>
+    <div className="panel-heading"><div><h2>Audit history</h2><p>Actual events recorded in TrustVault</p></div></div>
     <div className="audit-filters">
       <input value={auditDocument} onChange={(e) => setAuditDocument(e.target.value)} placeholder="Search document name or ID" />
-      <select value={auditAction} onChange={(e) => setAuditAction(e.target.value)}><option value="">All actions</option>{["UPLOAD", "SHARE", "VIEW", "DOWNLOAD", "REVOKE"].map((action) => <option key={action} value={action}>{action}</option>)}</select>
+      <select value={auditAction} onChange={(e) => setAuditAction(e.target.value)}><option value="">All actions</option>{["UPLOAD", "SHARE", "VIEW", "DOWNLOAD", "REVOKE", "DELETE", "DENIED_ACCESS"].map((action) => <option key={action} value={action}>{action.replaceAll("_", " ")}</option>)}</select>
       <label>From <input type="date" value={auditFrom} onChange={(e) => setAuditFrom(e.target.value)} /></label>
       <label>To <input type="date" value={auditTo} onChange={(e) => setAuditTo(e.target.value)} /></label>
     </div>
     {auditEvents.length ? <div className="audit-event-list">{auditEvents.map((event) => {
       const currentUserId = user?.id || user?._id;
       const isCurrentUser = Boolean(currentUserId && event.actor?.id && String(event.actor.id) === String(currentUserId));
-      const actionWords = { LOGIN: "Logged in", UPLOAD: "Uploaded", SHARE: "Shared", REVOKE: "Revoked", VIEW: "Viewed", DOWNLOAD: "Downloaded" };
+      const actionWords = { LOGIN: "Logged in", UPLOAD: "Uploaded", SHARE: "Shared", REVOKE: "Revoked", VIEW: "Viewed", DOWNLOAD: "Downloaded", DELETE: "Deleted", DENIED_ACCESS: "Access denied" };
       const recipientText = event.recipient?.email
         ? event.action === "SHARE"
-          ? `Shared with: ${event.recipient.name} (${event.recipient.email})`
+          ? ""
           : event.action === "REVOKE"
             ? `Revoked for: ${event.recipient.name} (${event.recipient.email})`
             : `Recipient: ${event.recipient.name} (${event.recipient.email})`
         : "";
-      return <article className="audit-event" key={event.id}><span className="audit-event-icon"><Activity size={17} /></span><div><strong>{actionWords[event.action] || event.action}{isCurrentUser ? " by you" : ` by ${event.actor?.name || event.actor?.email || "Unknown user"}`}</strong>{!isCurrentUser && <p>{event.actor?.email || ""}</p>}<small>{event.document?.name || "No document associated"}{recipientText ? ` · ${recipientText}` : ""}{event.permission ? ` · Permission: ${event.permission}` : ""}</small></div><time>{new Date(event.timestamp).toLocaleString()}</time></article>;
+      const eventTitle = event.action === "SHARE"
+        ? `Shared with ${event.recipient?.name || event.recipient?.email || "Unknown user"}`
+        : `${actionWords[event.action] || event.action}${isCurrentUser ? " by you" : ` by ${event.actor?.name || event.actor?.email || "Unknown user"}`}`;
+      return <article className="audit-event" key={event.id}><span className="audit-event-icon"><Activity size={17} /></span><div><strong>{eventTitle}</strong>{event.action !== "SHARE" && !isCurrentUser && <p>{event.actor?.email || ""}</p>}<small>{event.document?.name || "No document associated"}{recipientText ? ` · ${recipientText}` : ""}{event.permission ? ` · Permission: ${event.permission}` : ""}{event.attemptedAction ? ` · Attempted: ${event.attemptedAction.toLowerCase()}` : ""}</small></div><time>{new Date(event.timestamp).toLocaleString()}</time></article>;
     })}</div> : <div className="dashboard-empty"><Activity size={30} /><h3>No audit events found</h3><p>Events will appear here after recorded activity.</p></div>}
   </section>
 )}
@@ -1005,6 +995,7 @@ const filteredMyShares = useMemo(() => {
 
       {/* Share dialog */}
       {logoutConfirmOpen && <div className="share-modal-overlay" onClick={() => !loggingOut && setLogoutConfirmOpen(false)}><section className="share-modal confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="signout-title" onClick={(event) => event.stopPropagation()}><div className="share-modal-heading"><div><span className="section-label">TRUSTVAULT</span><h2 id="signout-title">Sign out?</h2><p>Are you sure you want to sign out of your account?</p></div><button type="button" onClick={() => setLogoutConfirmOpen(false)} aria-label="Close confirmation" disabled={loggingOut}><X size={20} /></button></div><div className="confirm-dialog-actions"><button type="button" className="confirm-cancel" onClick={() => setLogoutConfirmOpen(false)} disabled={loggingOut}>Cancel</button><button type="button" className="confirm-primary" onClick={handleLogout} disabled={loggingOut}>{loggingOut ? "Signing out..." : "Sign out"}</button></div></section></div>}
+      {revokeTarget && <div className="share-modal-overlay" onClick={() => !revokingShareId && setRevokeTarget(null)}><section className="share-modal confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="revoke-title" onClick={(event) => event.stopPropagation()}><div className="share-modal-heading"><div><span className="section-label">ACCESS CONTROL</span><h2 id="revoke-title">Revoke access?</h2><p>{revokeTarget.recipient} will no longer be able to access “{revokeTarget.documentName}”.</p></div><button type="button" onClick={() => setRevokeTarget(null)} aria-label="Close confirmation" disabled={Boolean(revokingShareId)}><X size={20} /></button></div><div className="confirm-dialog-actions"><button type="button" className="confirm-cancel" onClick={() => setRevokeTarget(null)} disabled={Boolean(revokingShareId)}>Keep access</button><button type="button" className="confirm-danger" onClick={handleRevoke} disabled={Boolean(revokingShareId)}>{revokingShareId ? "Revoking..." : "Revoke access"}</button></div></section></div>}
       {pendingDelete && <div className="share-modal-overlay" onClick={() => !deletingDocumentId && setPendingDelete(null)}><section className="share-modal confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-title" onClick={(event) => event.stopPropagation()}><div className="share-modal-heading"><div><span className="section-label">DOCUMENT CONTROL</span><h2 id="delete-title">Delete document?</h2><p>“{pendingDelete.name}” will be removed from your archive and private storage.</p></div><button type="button" onClick={() => setPendingDelete(null)} aria-label="Close confirmation" disabled={Boolean(deletingDocumentId)}><X size={20} /></button></div><div className="confirm-dialog-actions"><button type="button" className="confirm-cancel" onClick={() => setPendingDelete(null)} disabled={Boolean(deletingDocumentId)}>Cancel</button><button type="button" className="confirm-danger" onClick={handleDeleteDocument} disabled={Boolean(deletingDocumentId)}>{deletingDocumentId ? "Deleting..." : "Delete document"}</button></div></section></div>}
       
 {/* Share dialog */}

@@ -16,7 +16,7 @@ const auditLogSchema = new mongoose.Schema({
   },
   action: {
     type: String,
-    enum: ["LOGIN", "UPLOAD", "SHARE", "REVOKE", "VIEW", "DOWNLOAD"],
+    enum: ["LOGIN", "UPLOAD", "SHARE", "REVOKE", "VIEW", "DOWNLOAD", "DELETE", "DENIED_ACCESS"],
     required: true,
   },
   document: {
@@ -33,6 +33,11 @@ const auditLogSchema = new mongoose.Schema({
   permission: {
     type: String,
     enum: ["view", "download", null],
+    default: null,
+  },
+  attemptedAction: {
+    type: String,
+    enum: ["VIEW", "DOWNLOAD", "SHARE", "REVOKE", "DELETE", "VERIFY", "ACTIVITY"],
     default: null,
   },
   timestamp: {

@@ -2,6 +2,7 @@ const crypto = require("crypto");
 
 const AuditLog = require("../models/AuditLog");
 const AuditHead = require("../models/AuditHead");
+const auditAnchorService = require("./auditAnchorService");
 
 const verifyAuditChain = async () => {
   try {
@@ -51,6 +52,7 @@ const verifyAuditChain = async () => {
         previousHash: event.previousHash,
         ...(event.recipient ? { recipient: String(event.recipient) } : {}),
         ...(event.permission ? { permission: event.permission } : {}),
+        ...(event.attemptedAction ? { attemptedAction: event.attemptedAction } : {}),
       };
 
       // Recalculate event hash
@@ -80,6 +82,19 @@ const verifyAuditChain = async () => {
         valid: false,
         message: "Audit chain head does not match the event history",
       };
+    }
+
+    if ((head.anchoredSequence || 0) !== head.sequence) {
+      return { valid: false, message: "Audit history has not been fully anchored in private Supabase storage" };
+    }
+    for (const event of events) {
+      if (!await auditAnchorService.verifyAuditCheckpoint(event)) {
+        return { valid: false, message: `External audit checkpoint mismatch at event ${event.sequence}` };
+      }
+    }
+    const latestCheckpointSequence = await auditAnchorService.getLatestAuditCheckpointSequence();
+    if (latestCheckpointSequence !== head.sequence) {
+      return { valid: false, message: "MongoDB audit history does not match the latest external checkpoint" };
     }
 
     return {

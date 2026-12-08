@@ -49,7 +49,11 @@ const downloadDocument = async (storageKey) => {
     .download(storageKey);
 
   if (error) {
-    throw new Error(`Storage download failed: ${error.message}`);
+    const isNetworkError = error.message === "fetch failed" || Boolean(error.cause);
+    const downloadError = new Error(`Storage download failed: ${error.message}`, { cause: error });
+    downloadError.status = isNetworkError ? 503 : Number(error.statusCode) || 502;
+    downloadError.code = isNetworkError ? "STORAGE_UNAVAILABLE" : "STORAGE_DOWNLOAD_FAILED";
+    throw downloadError;
   }
 
   if (!data) {
@@ -68,4 +72,12 @@ const deleteDocument = async (storageKey) => {
   if (error) throw new Error(`Storage delete failed: ${error.message}`);
 };
 
-module.exports = { uploadDocument, downloadDocument, deleteDocument };
+const assertPrivateBucket = async () => {
+  const { data, error } = await supabase.storage.getBucket(process.env.SUPABASE_BUCKET);
+  if (error) throw new Error(`Unable to verify Supabase bucket privacy: ${error.message}`);
+  if (!data || data.public !== false) {
+    throw new Error("Configured Supabase bucket must be private");
+  }
+};
+
+module.exports = { uploadDocument, downloadDocument, deleteDocument, assertPrivateBucket };

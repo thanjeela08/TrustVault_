@@ -6,6 +6,18 @@ const mongoose = require("mongoose");
 const User = require("../models/User");
 const Share = require("../models/Share");
 const { compareSha256 } = require("../services/documentIntegrityService");
+const {
+  authorizeDocumentAccess,
+  findOwnedDocument,
+  findOwnedActiveShare,
+} = require("../services/documentAuthorizationService");
+
+const recordDeniedAccess = async (req, documentId, attemptedAction) => appendAuditEvent({
+  actor: req.user._id,
+  action: "DENIED_ACCESS",
+  document: documentId,
+  attemptedAction,
+});
 
 const retrieveVerifiedFile = async (document) => {
   const fileBuffer = await downloadDocument(document.storageKey);
@@ -144,25 +156,17 @@ const deleteDocument = async (req, res) => {
     if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
       return res.status(400).json({ success: false, message: "Invalid document ID" });
     }
-    const document = await Document.findOne({
-      _id: req.params.id,
-      owner: req.user._id,
-      deletedAt: null,
-    });
+    const document = await findOwnedDocument(req.params.id, req.user._id);
     if (!document) {
+      await recordDeniedAccess(req, req.params.id, "DELETE");
       return res.status(404).json({ success: false, message: "Document not found" });
     }
 
-    // Hide it from all access routes before removing the private storage object.
-    document.deletedAt = new Date();
-    await document.save();
-    try {
-      await deleteStoredDocument(document.storageKey);
-    } catch (storageError) {
-      document.deletedAt = null;
-      await document.save();
-      throw storageError;
-    }
+    // Log the authorized delete request before beginning irreversible storage cleanup.
+    await appendAuditEvent({ actor: req.user._id, action: "DELETE", document: document._id });
+    await deleteStoredDocument(document.storageKey);
+    await Share.deleteMany({ document: document._id });
+    await Document.deleteOne({ _id: document._id, owner: req.user._id });
 
     return res.status(200).json({ success: true, message: "Document deleted successfully" });
   } catch (error) {
@@ -195,13 +199,10 @@ const shareDocument = async (req, res) => {
     }
 
     // Find a document owned by the logged-in user
-    const document = await Document.findOne({
-      _id: id,
-      owner: req.user._id,
-      deletedAt: null,
-    });
+    const document = await findOwnedDocument(id, req.user._id);
 
     if (!document) {
+      await recordDeniedAccess(req, id, "SHARE");
       return res.status(404).json({
         success: false,
         message: "Document not found",
@@ -347,35 +348,12 @@ const viewDocument = async (req, res) => {
       });
     }
 
-    // Find the document
-    const document = await Document.findOne({ _id: id, deletedAt: null });
-
-    if (!document) {
-      return res.status(404).json({
-        success: false,
-        message: "Document not found",
-      });
+    const access = await authorizeDocumentAccess({ documentId: id, userId: req.user._id, intent: "view" });
+    if (!access.allowed) {
+      await recordDeniedAccess(req, id, "VIEW");
+      return res.status(404).json({ success: false, message: "Document not found or unavailable" });
     }
-
-    // Check whether the requester owns the document
-    const isOwner = document.owner.equals(req.user._id);
-
-    // Check whether the requester has an active share
-    if (!isOwner) {
-      const activeShare = await Share.findOne({
-        document: document._id,
-        sharedWith: req.user._id,
-        status: "active",
-        permission: { $in: ["view", "download"] },
-      });
-
-      if (!activeShare) {
-        return res.status(403).json({
-          success: false,
-          message: "You do not have permission to view this document",
-        });
-      }
-    }
+    const { document } = access;
 
     // Retrieve the file from private Supabase storage
     const fileBuffer = await retrieveVerifiedFile(document);
@@ -400,7 +378,7 @@ const viewDocument = async (req, res) => {
 
     return res.status(200).send(fileBuffer);
   } catch (error) {
-    console.error("View document error:", error.message);
+    console.error("View document error:", error.cause || error);
 
     return res.status(error.status || 500).json({
       success: false,
@@ -422,35 +400,12 @@ const downloadFile = async (req, res) => {
       });
     }
 
-    // Find the document
-    const document = await Document.findOne({ _id: id, deletedAt: null });
-
-    if (!document) {
-      return res.status(404).json({
-        success: false,
-        message: "Document not found",
-      });
+    const access = await authorizeDocumentAccess({ documentId: id, userId: req.user._id, intent: "download" });
+    if (!access.allowed) {
+      await recordDeniedAccess(req, id, "DOWNLOAD");
+      return res.status(404).json({ success: false, message: "Document not found or unavailable" });
     }
-
-    // Check document ownership
-    const isOwner = document.owner.equals(req.user._id);
-
-    // Recipients must have explicit download permission
-    if (!isOwner) {
-      const activeShare = await Share.findOne({
-        document: document._id,
-        sharedWith: req.user._id,
-        status: "active",
-        permission: "download",
-      });
-
-      if (!activeShare) {
-        return res.status(403).json({
-          success: false,
-          message: "You do not have permission to download this document",
-        });
-      }
-    }
+    const { document } = access;
 
     // Retrieve file from private Supabase storage
     const fileBuffer = await retrieveVerifiedFile(document);
@@ -475,7 +430,7 @@ const downloadFile = async (req, res) => {
     return res.status(200).send(fileBuffer);
 
   } catch (error) {
-    console.error("Download document error:", error.message);
+    console.error("Download document error:", error.cause || error);
 
     return res.status(error.status || 500).json({
       success: false,
@@ -503,14 +458,10 @@ const revokeShare = async (req, res) => {
     }
 
     // Find an active share belonging to a document owned by this user
-    share = await Share.findOne({
-      _id: shareId,
-      document: id,
-      owner: req.user._id,
-      status: "active",
-    });
+    share = await findOwnedActiveShare({ shareId, documentId: id, ownerId: req.user._id });
 
     if (!share) {
+      await recordDeniedAccess(req, id, "REVOKE");
       return res.status(404).json({
         success: false,
         message: "Active share not found",
@@ -566,8 +517,11 @@ const verifyDocumentIntegrity = async (req, res) => {
     if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
       return res.status(400).json({ success: false, message: "Invalid document ID" });
     }
-    const document = await Document.findOne({ _id: req.params.id, owner: req.user._id, deletedAt: null });
-    if (!document) return res.status(404).json({ success: false, message: "Document not found" });
+    const document = await findOwnedDocument(req.params.id, req.user._id);
+    if (!document) {
+      await recordDeniedAccess(req, req.params.id, "VERIFY");
+      return res.status(404).json({ success: false, message: "Document not found" });
+    }
     if (!document.sha256) {
       return res.status(200).json({ success: true, status: "unverified", message: "No original checksum is stored for this document." });
     }

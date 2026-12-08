@@ -5,6 +5,7 @@ const crypto = require("crypto");
 const AuditLog = require("../models/AuditLog");
 const AuditHead = require("../models/AuditHead");
 const { verifyAuditChain } = require("../services/auditVerificationService");
+const auditAnchorService = require("../services/auditAnchorService");
 const { calculateSha256, compareSha256 } = require("../services/documentIntegrityService");
 
 const hashEvent = (payload) => crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex");
@@ -45,19 +46,25 @@ const makeEvents = () => {
 const withChain = async (events, head, callback) => {
   const originalFind = AuditLog.find;
   const originalFindById = AuditHead.findById;
+  const originalVerifyCheckpoint = auditAnchorService.verifyAuditCheckpoint;
+  const originalGetLatest = auditAnchorService.getLatestAuditCheckpointSequence;
   AuditLog.find = () => ({ sort: () => ({ lean: async () => events }) });
   AuditHead.findById = () => ({ lean: async () => head });
+  auditAnchorService.verifyAuditCheckpoint = async (event) => event.sequence <= (head.anchoredSequence || 0);
+  auditAnchorService.getLatestAuditCheckpointSequence = async () => head.anchoredSequence || 0;
   try {
     return await callback();
   } finally {
     AuditLog.find = originalFind;
     AuditHead.findById = originalFindById;
+    auditAnchorService.verifyAuditCheckpoint = originalVerifyCheckpoint;
+    auditAnchorService.getLatestAuditCheckpointSequence = originalGetLatest;
   }
 };
 
 test("audit verification accepts historical events and new metadata events", async () => {
   const events = makeEvents();
-  const result = await withChain(events, { sequence: 2, currentHash: events[1].eventHash }, verifyAuditChain);
+  const result = await withChain(events, { sequence: 2, currentHash: events[1].eventHash, anchoredSequence: 2 }, verifyAuditChain);
   assert.equal(result.valid, true);
   assert.equal(result.totalEvents, 2);
 });
@@ -66,14 +73,31 @@ test("audit verification detects modified, deleted, and inconsistent events", as
   const baseline = makeEvents();
   const changed = structuredClone(baseline);
   changed[1].permission = "download";
-  const modified = await withChain(changed, { sequence: 2, currentHash: baseline[1].eventHash }, verifyAuditChain);
+  const modified = await withChain(changed, { sequence: 2, currentHash: baseline[1].eventHash, anchoredSequence: 2 }, verifyAuditChain);
   assert.equal(modified.valid, false);
 
-  const deleted = await withChain([baseline[1]], { sequence: 2, currentHash: baseline[1].eventHash }, verifyAuditChain);
+  const deleted = await withChain([baseline[1]], { sequence: 2, currentHash: baseline[1].eventHash, anchoredSequence: 2 }, verifyAuditChain);
   assert.equal(deleted.valid, false);
 
-  const inconsistent = await withChain(baseline, { sequence: 2, currentHash: "wrong-head" }, verifyAuditChain);
+  const inconsistent = await withChain(baseline, { sequence: 2, currentHash: "wrong-head", anchoredSequence: 2 }, verifyAuditChain);
   assert.equal(inconsistent.valid, false);
+});
+
+test("audit verification detects missing checkpoints and database rollback behind the external anchor", async () => {
+  const events = makeEvents();
+  const head = { sequence: 2, currentHash: events[1].eventHash, anchoredSequence: 2 };
+
+  const missingCheckpoint = await withChain(events, head, async () => {
+    auditAnchorService.verifyAuditCheckpoint = async (event) => event.sequence !== 2;
+    return verifyAuditChain();
+  });
+  assert.equal(missingCheckpoint.valid, false);
+
+  const rolledBackDatabase = await withChain(events, head, async () => {
+    auditAnchorService.getLatestAuditCheckpointSequence = async () => 3;
+    return verifyAuditChain();
+  });
+  assert.equal(rolledBackDatabase.valid, false);
 });
 
 test("document checksum comparison distinguishes verified, mismatched, and legacy files", () => {

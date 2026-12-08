@@ -14,6 +14,10 @@ const auditHeadSchema = new mongoose.Schema({
     type: String,
     default: "GENESIS",
   },
+  anchoredSequence: {
+    type: Number,
+    default: 0,
+  },
 });
 
 module.exports = mongoose.model("AuditHead", auditHeadSchema);

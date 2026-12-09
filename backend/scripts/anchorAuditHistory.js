@@ -2,7 +2,7 @@ require("dotenv").config({ path: require("path").resolve(__dirname, "../.env") }
 
 const mongoose = require("mongoose");
 const connectDB = require("../config/db");
-const { synchronizeAuditCheckpoints } = require("../services/auditService");
+const { synchronizeAuditCheckpoints } = require("../services/auditOutboxService");
 const { verifyAuditChain } = require("../services/auditVerificationService");
 
 const main = async () => {

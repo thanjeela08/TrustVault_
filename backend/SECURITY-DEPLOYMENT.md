@@ -9,7 +9,7 @@
 
 ## MongoDB audit collection permissions
 
-Use a dedicated application database user and a custom role. Keep the application's normal permissions for its other collections, then grant only `find` and `insert` on `auditlogs` and `find`, `insert`, and `update` on `auditheads`. Do not grant `update` or `remove` on `auditlogs`, or `remove` on `auditheads`. The application needs to advance the audit head but has no code path that changes prior events.
+Use a dedicated application database user and a custom role. Keep the application's normal permissions for its other collections, then grant only `find` and `insert` on `auditlogs`, `find`, `insert`, and `update` on `auditheads`, and `find`, `insert`, `update`, and `remove` on `auditoutboxes`. The outbox is operational state: the worker updates retry metadata and removes completed tasks. Do not grant `update` or `remove` on `auditlogs`, or `remove` on `auditheads`.
 
 Example role grants (replace the database name and compose them with the application's other required collection privileges):
 
@@ -18,7 +18,8 @@ db.createRole({
   role: "trustVaultAuditWriter",
   privileges: [
     { resource: { db: "trustvault", collection: "auditlogs" }, actions: ["find", "insert"] },
-    { resource: { db: "trustvault", collection: "auditheads" }, actions: ["find", "insert", "update"] }
+    { resource: { db: "trustvault", collection: "auditheads" }, actions: ["find", "insert", "update"] },
+    { resource: { db: "trustvault", collection: "auditoutboxes" }, actions: ["find", "insert", "update", "remove"] }
   ],
   roles: []
 })

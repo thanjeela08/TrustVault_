@@ -1,7 +1,7 @@
 
 const Document = require("../models/Document");
-const { uploadDocument, downloadDocument, deleteDocument: deleteStoredDocument } = require("../services/storageService");
-const { appendAuditEvent } = require("../services/auditService");
+const { uploadDocument, downloadDocument } = require("../services/storageService");
+const { appendAuditEvent, withAuditTransaction, enqueueStorageCleanup } = require("../services/auditService");
 const mongoose = require("mongoose");
 const User = require("../models/User");
 const Share = require("../models/Share");
@@ -37,7 +37,6 @@ const retrieveVerifiedFile = async (document) => {
 
 const uploadFile = async (req, res) => {
   let storageKey;
-  let createdDocument;
 
   try {
     // Check whether a file was provided.
@@ -53,21 +52,22 @@ const uploadFile = async (req, res) => {
     storageKey = uploadedFile.storageKey;
 
     // Save file metadata and ownership in MongoDB.
-    const document = await Document.create({
-      owner: req.user._id,
-      originalName: req.file.originalname,
-      storageKey: uploadedFile.storageKey,
-      mimeType: uploadedFile.mimeType,
-      size: uploadedFile.size,
-      sha256: uploadedFile.sha256,
-    });
-    createdDocument = document;
-
-    // Record the successful upload in the audit chain.
-    await appendAuditEvent({
-      actor: req.user._id,
-      action: "UPLOAD",
-      document: document._id,
+    const document = await withAuditTransaction(async (session) => {
+      const [created] = await Document.create([{
+        owner: req.user._id,
+        originalName: req.file.originalname,
+        storageKey: uploadedFile.storageKey,
+        mimeType: uploadedFile.mimeType,
+        size: uploadedFile.size,
+        sha256: uploadedFile.sha256,
+      }], { session });
+      await appendAuditEvent({
+        actor: req.user._id,
+        action: "UPLOAD",
+        document: created._id,
+        session,
+      });
+      return created;
     });
 
     return res.status(201).json({
@@ -83,14 +83,7 @@ const uploadFile = async (req, res) => {
       },
     });
   } catch (error) {
-    // Remove the stored file if a later database or audit operation fails.
-    if (createdDocument) {
-      try {
-        await Document.findByIdAndDelete(createdDocument._id);
-      } catch (cleanupError) {
-        console.error("Document metadata cleanup failed:", cleanupError.message);
-      }
-    }
+    // The Mongo transaction leaves no document or audit row on failure.
     if (storageKey) {
       try {
         const supabase = require("../config/supabase");
@@ -156,17 +149,32 @@ const deleteDocument = async (req, res) => {
     if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
       return res.status(400).json({ success: false, message: "Invalid document ID" });
     }
-    const document = await findOwnedDocument(req.params.id, req.user._id);
-    if (!document) {
+    const deletedDocument = await withAuditTransaction(async (session) => {
+      const document = await findOwnedDocument(req.params.id, req.user._id, session);
+      if (!document) return null;
+
+      const deletedAt = new Date();
+      const result = await Document.updateOne(
+        { _id: document._id, owner: req.user._id, deletedAt: null },
+        { $set: { deletedAt } },
+        { session }
+      );
+      if (result.modifiedCount !== 1) return null;
+
+      await Share.updateMany(
+        { document: document._id, owner: req.user._id, status: "active" },
+        { $set: { status: "revoked", revokedAt: deletedAt } },
+        { session }
+      );
+      await appendAuditEvent({ actor: req.user._id, action: "DELETE", document: document._id, session });
+      await enqueueStorageCleanup({ document: document._id, storageKey: document.storageKey, session });
+      return document;
+    });
+
+    if (!deletedDocument) {
       await recordDeniedAccess(req, req.params.id, "DELETE");
       return res.status(404).json({ success: false, message: "Document not found" });
     }
-
-    // Log the authorized delete request before beginning irreversible storage cleanup.
-    await appendAuditEvent({ actor: req.user._id, action: "DELETE", document: document._id });
-    await deleteStoredDocument(document.storageKey);
-    await Share.deleteMany({ document: document._id });
-    await Document.deleteOne({ _id: document._id, owner: req.user._id });
 
     return res.status(200).json({ success: true, message: "Document deleted successfully" });
   } catch (error) {
@@ -176,8 +184,6 @@ const deleteDocument = async (req, res) => {
 };
 
 const shareDocument = async (req, res) => {
-  let createdShare;
-
   try {
     const { id } = req.params;
     const { email, permission } = req.body;
@@ -199,67 +205,54 @@ const shareDocument = async (req, res) => {
     }
 
     // Find a document owned by the logged-in user
-    const document = await findOwnedDocument(id, req.user._id);
+    const recipient = await User.findOne({ email: email.trim().toLowerCase() }).select("name email");
+    if (!recipient) {
+      return res.status(404).json({ success: false, message: "Recipient account not found" });
+    }
+    if (recipient._id.equals(req.user._id)) {
+      return res.status(400).json({ success: false, message: "You cannot share a document with yourself" });
+    }
 
-    if (!document) {
+    const createdShare = await withAuditTransaction(async (session) => {
+      const document = await findOwnedDocument(id, req.user._id, session);
+      if (!document) return null;
+
+      const existingShare = await Share.findOne({
+        document: document._id,
+        sharedWith: recipient._id,
+        status: "active",
+      }).session(session);
+      if (existingShare) {
+        const error = new Error("Document is already shared with this user");
+        error.status = 409;
+        throw error;
+      }
+
+      const [share] = await Share.create([{
+        document: document._id,
+        owner: req.user._id,
+        sharedWith: recipient._id,
+        permission,
+        status: "active",
+      }], { session });
+      await appendAuditEvent({
+        actor: req.user._id,
+        action: "SHARE",
+        document: document._id,
+        recipient: recipient._id,
+        permission,
+        session,
+      });
+      return share;
+    });
+
+    if (!createdShare) {
       await recordDeniedAccess(req, id, "SHARE");
       return res.status(404).json({
         success: false,
         message: "Document not found",
       });
     }
-
-    // Find the recipient
-    const recipient = await User.findOne({
-      email: email.trim().toLowerCase(),
-    }).select("name email");
-
-    if (!recipient) {
-      return res.status(404).json({
-        success: false,
-        message: "Recipient account not found",
-      });
-    }
-
-    // Prevent sharing with yourself
-    if (recipient._id.equals(req.user._id)) {
-      return res.status(400).json({
-        success: false,
-        message: "You cannot share a document with yourself",
-      });
-    }
-
-    // Prevent duplicate active shares
-    const existingShare = await Share.findOne({
-      document: document._id,
-      sharedWith: recipient._id,
-      status: "active",
-    });
-
-    if (existingShare) {
-      return res.status(409).json({
-        success: false,
-        message: "Document is already shared with this user",
-      });
-    }
-
-    // Create the share permission
-    createdShare = await Share.create({
-      document: document._id,
-      owner: req.user._id,
-      sharedWith: recipient._id,
-      permission,
-      status: "active",
-    });
-
-    // Record the sharing event, including the affected recipient and permission.
-    await appendAuditEvent({
-      actor: req.user._id,
-      action: "SHARE",
-      document: document._id,
-      recipient: recipient._id,
-      permission,
-    });
 
     return res.status(201).json({
       success: true,
@@ -272,20 +265,11 @@ const shareDocument = async (req, res) => {
       },
     });
   } catch (error) {
-    // Remove the share if audit logging fails
-    if (createdShare) {
-      try {
-        await Share.findByIdAndDelete(createdShare._id);
-      } catch (cleanupError) {
-        console.error("Share cleanup failed:", cleanupError.message);
-      }
-    }
-
     console.error("Share document error:", error.message);
 
-    return res.status(500).json({
+    return res.status(error.status || 500).json({
       success: false,
-      message: "Failed to share document",
+      message: error.status === 409 ? error.message : "Failed to share document",
     });
   }
 };
@@ -358,12 +342,21 @@ const viewDocument = async (req, res) => {
     // Retrieve the file from private Supabase storage
     const fileBuffer = await retrieveVerifiedFile(document);
 
-    // Record successful viewing in the audit log
-    await appendAuditEvent({
-      actor: req.user._id,
-      action: "VIEW",
-      document: document._id,
+    const stillAuthorized = await withAuditTransaction(async (session) => {
+      const currentAccess = await authorizeDocumentAccess({
+        documentId: id,
+        userId: req.user._id,
+        intent: "view",
+        session,
+      });
+      if (!currentAccess.allowed) return false;
+      await appendAuditEvent({ actor: req.user._id, action: "VIEW", document: document._id, session });
+      return true;
     });
+    if (!stillAuthorized) {
+      await recordDeniedAccess(req, id, "VIEW");
+      return res.status(404).json({ success: false, message: "Document not found or unavailable" });
+    }
 
     // Return the file for inline viewing
     const safeFilename = document.originalName.replace(/[^\w.-]/g, "_");
@@ -410,12 +403,21 @@ const downloadFile = async (req, res) => {
     // Retrieve file from private Supabase storage
     const fileBuffer = await retrieveVerifiedFile(document);
 
-    // Record successful download
-    await appendAuditEvent({
-      actor: req.user._id,
-      action: "DOWNLOAD",
-      document: document._id,
+    const stillAuthorized = await withAuditTransaction(async (session) => {
+      const currentAccess = await authorizeDocumentAccess({
+        documentId: id,
+        userId: req.user._id,
+        intent: "download",
+        session,
+      });
+      if (!currentAccess.allowed) return false;
+      await appendAuditEvent({ actor: req.user._id, action: "DOWNLOAD", document: document._id, session });
+      return true;
     });
+    if (!stillAuthorized) {
+      await recordDeniedAccess(req, id, "DOWNLOAD");
+      return res.status(404).json({ success: false, message: "Document not found or unavailable" });
+    }
 
     const safeFilename = document.originalName.replace(/[^\w.-]/g, "_");
 
@@ -441,8 +443,6 @@ const downloadFile = async (req, res) => {
 };
 
 const revokeShare = async (req, res) => {
-  let share;
-  let previousRevokedAt;
   try {
     const { id, shareId } = req.params;
 
@@ -457,8 +457,25 @@ const revokeShare = async (req, res) => {
       });
     }
 
-    // Find an active share belonging to a document owned by this user
-    share = await findOwnedActiveShare({ shareId, documentId: id, ownerId: req.user._id });
+    const share = await withAuditTransaction(async (session) => {
+      const document = await findOwnedDocument(id, req.user._id, session);
+      if (!document) return null;
+      const activeShare = await findOwnedActiveShare({ shareId, documentId: id, ownerId: req.user._id, session });
+      if (!activeShare) return null;
+
+      activeShare.status = "revoked";
+      activeShare.revokedAt = new Date();
+      await activeShare.save({ session });
+      await appendAuditEvent({
+        actor: req.user._id,
+        action: "REVOKE",
+        document: activeShare.document,
+        recipient: activeShare.sharedWith,
+        permission: activeShare.permission,
+        session,
+      });
+      return activeShare;
+    });
 
     if (!share) {
       await recordDeniedAccess(req, id, "REVOKE");
@@ -467,22 +484,6 @@ const revokeShare = async (req, res) => {
         message: "Active share not found",
       });
     }
-
-    // Revoke access
-    share.status = "revoked";
-    previousRevokedAt = share.revokedAt;
-    share.revokedAt = new Date();
-
-    await share.save();
-
-    // Record revocation in audit log
-    await appendAuditEvent({
-      actor: req.user._id,
-      action: "REVOKE",
-      document: share.document,
-      recipient: share.sharedWith,
-      permission: share.permission,
-    });
 
     return res.status(200).json({
       success: true,
@@ -494,15 +495,6 @@ const revokeShare = async (req, res) => {
       },
     });
   } catch (error) {
-    if (share) {
-      try {
-        share.status = "active";
-        share.revokedAt = previousRevokedAt || null;
-        await share.save();
-      } catch (rollbackError) {
-        console.error("Revoke rollback failed:", rollbackError.message);
-      }
-    }
     console.error("Revoke share error:", error.message);
 
     return res.status(500).json({

@@ -52,5 +52,9 @@ shareSchema.index({
   sharedWith: 1,
   status: 1,
 });
+shareSchema.index(
+  { document: 1, sharedWith: 1 },
+  { unique: true, partialFilterExpression: { status: "active" } }
+);
 
 module.exports = mongoose.model("Share", shareSchema);

@@ -962,22 +962,53 @@ const filteredMyShares = useMemo(() => {
       <label>From <input type="date" value={auditFrom} onChange={(e) => setAuditFrom(e.target.value)} /></label>
       <label>To <input type="date" value={auditTo} onChange={(e) => setAuditTo(e.target.value)} /></label>
     </div>
-    {auditEvents.length ? <div className="audit-event-list">{auditEvents.map((event) => {
-      const currentUserId = user?.id || user?._id;
-      const isCurrentUser = Boolean(currentUserId && event.actor?.id && String(event.actor.id) === String(currentUserId));
-      const actionWords = { LOGIN: "Logged in", UPLOAD: "Uploaded", SHARE: "Shared", REVOKE: "Revoked", VIEW: "Viewed", DOWNLOAD: "Downloaded", DELETE: "Deleted", DENIED_ACCESS: "Access denied" };
-      const recipientText = event.recipient?.email
-        ? event.action === "SHARE"
-          ? ""
-          : event.action === "REVOKE"
-            ? `Revoked for: ${event.recipient.name} (${event.recipient.email})`
-            : `Recipient: ${event.recipient.name} (${event.recipient.email})`
-        : "";
-      const eventTitle = event.action === "SHARE"
-        ? `Shared with ${event.recipient?.name || event.recipient?.email || "Unknown user"}`
-        : `${actionWords[event.action] || event.action}${isCurrentUser ? " by you" : ` by ${event.actor?.name || event.actor?.email || "Unknown user"}`}`;
-      return <article className="audit-event" key={event.id}><span className="audit-event-icon"><Activity size={17} /></span><div><strong>{eventTitle}</strong>{event.action !== "SHARE" && !isCurrentUser && <p>{event.actor?.email || ""}</p>}<small>{event.document?.name || "No document associated"}{recipientText ? ` · ${recipientText}` : ""}{event.permission ? ` · Permission: ${event.permission}` : ""}{event.attemptedAction ? ` · Attempted: ${event.attemptedAction.toLowerCase()}` : ""}</small></div><time>{new Date(event.timestamp).toLocaleString()}</time></article>;
-    })}</div> : <div className="dashboard-empty"><Activity size={30} /><h3>No audit events found</h3><p>Events will appear here after recorded activity.</p></div>}
+    {auditEvents.length ? <div className="audit-table-scroll">
+      <table className="audit-table">
+        <thead>
+          <tr>
+            <th scope="col">Timestamp</th>
+            <th scope="col">Actor</th>
+            <th scope="col">Action</th>
+            <th scope="col">Target</th>
+            <th scope="col">Outcome</th>
+          </tr>
+        </thead>
+        <tbody>
+          {auditEvents.map((event) => {
+            const action = event.action === "DENIED_ACCESS"
+              ? event.attemptedAction || "DENIED_ACCESS"
+              : event.action;
+            const actionLabels = {
+              LOGIN: "Login",
+              UPLOAD: "Upload",
+              SHARE: "Share",
+              REVOKE: "Revoke",
+              VIEW: "View",
+              DOWNLOAD: "Download",
+              DELETE: "Delete",
+              DENIED_ACCESS: "Access denied",
+            };
+            const denied = event.action === "DENIED_ACCESS";
+            const timestamp = new Date(event.timestamp);
+
+            return (
+              <tr key={event.id}>
+                <td><time dateTime={timestamp.toISOString()}>{timestamp.toLocaleString()}</time></td>
+                <td>
+                  <div className="audit-table-actor">
+                    <strong>{event.actor?.name || "Unknown user"}</strong>
+                    <small>{event.actor?.email || ""}</small>
+                  </div>
+                </td>
+                <td>{actionLabels[action] || action.replaceAll("_", " ")}</td>
+                <td>{event.action === "LOGIN" ? "TrustVault account" : event.document?.name || "—"}</td>
+                <td><span className={`audit-outcome ${denied ? "denied" : "success"}`}>{denied ? "Denied" : "Success"}</span></td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div> : <div className="dashboard-empty"><Activity size={30} /><h3>No audit events found</h3><p>Events will appear here after recorded activity.</p></div>}
   </section>
 )}
 

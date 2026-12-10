@@ -7,7 +7,7 @@ const AuditOutbox = require("../models/AuditOutbox");
 
 const scheduleOutboxDrain = () => {
   setImmediate(() => {
-    require("./auditOutboxService").drainOutbox().catch((error) => {
+    require("./auditOutboxService").requestOutboxDrain().catch((error) => {
       console.error("Audit outbox processing failed; work remains queued:", error.message);
     });
   });

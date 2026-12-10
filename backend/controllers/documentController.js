@@ -543,22 +543,24 @@ const getMyShares = async (req, res) => {
       .populate("sharedWith", "name email")
       .sort({ createdAt: -1 });
 
-    const formattedShares = shares.map((share) => ({
-      shareId: share._id,
-      documentId: share.document && !share.document.deletedAt ? share.document._id : null,
-      documentName: share.document?.deletedAt ? "Deleted document" : share.document?.originalName || "Document unavailable",
-      mimeType: share.document?.mimeType || null,
-      size: share.document?.size || 0,
-      recipient: share.sharedWith
-        ? {
-            name: share.sharedWith.name,
-            email: share.sharedWith.email,
-          }
-        : null,
-      permission: share.permission,
-      status: share.document?.deletedAt ? "deleted" : share.status,
-      sharedAt: share.createdAt,
-    }));
+    const formattedShares = shares
+      .filter((share) => share.document && !share.document.deletedAt)
+      .map((share) => ({
+        shareId: share._id,
+        documentId: share.document._id,
+        documentName: share.document.originalName,
+        mimeType: share.document.mimeType,
+        size: share.document.size,
+        recipient: share.sharedWith
+          ? {
+              name: share.sharedWith.name,
+              email: share.sharedWith.email,
+            }
+          : null,
+        permission: share.permission,
+        status: share.status,
+        sharedAt: share.createdAt,
+      }));
 
     return res.status(200).json({
       success: true,

@@ -11,7 +11,7 @@ const Share = require("../models/Share");
 const User = require("../models/User");
 const auditAnchorService = require("../services/auditAnchorService");
 const { appendAuditEvent, withAuditTransaction } = require("../services/auditService");
-const { drainOutbox } = require("../services/auditOutboxService");
+const { drainOutbox, isMongoConnectivityError } = require("../services/auditOutboxService");
 
 process.env.SUPABASE_URL ||= "https://unit-test.supabase.co";
 process.env.SUPABASE_SERVICE_ROLE_KEY ||= "unit-test-service-role-key";
@@ -174,6 +174,60 @@ test("failed Supabase checkpointing retains committed audit data and schedules r
   row.nextAttemptAt = new Date(0);
   await drainOutbox();
   assert.equal(checkpointAttempts, 2);
+  assert.equal(state.head.anchoredSequence, 1);
+  assert.equal(state.outbox.length, 0);
+});
+
+test("a MongoDB failure after checkpoint upload keeps the task and retries idempotently", async (t) => {
+  const event = { sequence: 1, eventHash: "hash-1", previousHash: "GENESIS" };
+  const row = { _id: "outbox-1", key: "audit:1", attempts: 0, nextAttemptAt: new Date(0) };
+  const state = {
+    head: { _id: "global", sequence: 1, currentHash: "hash-1", anchoredSequence: 0 },
+    events: [event],
+    outbox: [row],
+  };
+  restore(AuditHead, "findById", () => ({ lean: async () => state.head }), t);
+  restore(AuditLog, "findOne", () => ({ lean: async () => state.events[0] }), t);
+  restore(AuditOutbox, "findOne", () => ({ lean: async () => state.outbox[0] || null }), t);
+  restore(AuditOutbox, "updateOne", async (_query, update) => {
+    Object.assign(row, update.$set);
+    return { modifiedCount: 1 };
+  }, t);
+  restore(AuditOutbox, "deleteOne", async () => {
+    state.outbox = [];
+    return { deletedCount: 1 };
+  }, t);
+  restore(AuditOutbox, "find", () => ({
+    sort: () => ({ limit: () => ({ lean: async () => [] }) }),
+  }), t);
+
+  let headUpdateAttempts = 0;
+  restore(AuditHead, "updateOne", async (_query, update) => {
+    headUpdateAttempts += 1;
+    if (headUpdateAttempts === 1) {
+      const error = new Error("simulated MongoDB network failure");
+      error.name = "MongoNetworkError";
+      throw error;
+    }
+    state.head.anchoredSequence = Math.max(state.head.anchoredSequence, update.$max.anchoredSequence);
+    return { modifiedCount: 1 };
+  }, t);
+
+  const writtenCheckpoints = [];
+  restore(auditAnchorService, "writeAuditCheckpoint", async (writtenEvent) => {
+    writtenCheckpoints.push(writtenEvent.eventHash);
+  }, t);
+
+  await assert.rejects(() => drainOutbox(), isMongoConnectivityError);
+  assert.deepEqual(state.events.map((savedEvent) => savedEvent.eventHash), ["hash-1"]);
+  assert.equal(state.head.anchoredSequence, 0);
+  assert.equal(state.outbox.length, 1);
+  assert.equal(row.attempts, 1);
+
+  row.nextAttemptAt = new Date(0);
+  await drainOutbox();
+
+  assert.deepEqual(writtenCheckpoints, ["hash-1", "hash-1"]);
   assert.equal(state.head.anchoredSequence, 1);
   assert.equal(state.outbox.length, 0);
 });

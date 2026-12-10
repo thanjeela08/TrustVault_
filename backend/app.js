@@ -4,6 +4,7 @@ const cors = require("cors");
 const helmet = require("helmet");
 const session = require("express-session");
 const { MongoStore } = require("connect-mongo");
+const mongoose = require("mongoose");
 const authRoutes = require("./routes/authRoutes");
 const documentRoutes = require("./routes/documentRoutes");
 const auditRoutes = require("./routes/auditRoutes");
@@ -11,20 +12,28 @@ const { assertPrivateBucket } = require("./services/storageService");
 const connectDB = require("./config/db");
 
 const app = express();
-let dependenciesReady;
+let bucketReady;
+let resolveSessionClient;
+const sessionClientPromise = new Promise((resolve) => {
+  resolveSessionClient = resolve;
+});
 
-const ensureDependenciesReady = () => {
-  if (!dependenciesReady) {
-    dependenciesReady = Promise.all([connectDB(), assertPrivateBucket()]).catch((error) => {
-      dependenciesReady = null;
+const ensureDependenciesReady = async () => {
+  await connectDB();
+  resolveSessionClient(mongoose.connection.getClient());
+  if (!bucketReady) {
+    bucketReady = assertPrivateBucket().catch((error) => {
+      bucketReady = null;
       throw error;
     });
   }
-  return dependenciesReady;
+  await bucketReady;
 };
 
+// Share Mongoose's native client with the session store. This avoids a second
+// MongoClient and connection pool for the same database.
 const sessionStore = MongoStore.create({
-  mongoUrl: process.env.MONGODB_URI,
+  clientPromise: sessionClientPromise,
   collectionName: "sessions",
   ttl: 60 * 60 * 8,
 });
@@ -76,8 +85,14 @@ app.use("/api/auth", authRoutes);
 app.use("/api/documents", documentRoutes);
 app.use("/api/audit", auditRoutes);
 
-app.get("/api/health", (req, res) => {
-  res.status(200).json({ success: true, message: "TrustVault API is running" });
+app.get("/api/health", async (req, res) => {
+  try {
+    await mongoose.connection.db.admin().command({ ping: 1, maxTimeMS: 5000 });
+    return res.status(200).json({ success: true, message: "TrustVault API is running" });
+  } catch {
+    console.error("Health check failed: MongoDB is unavailable");
+    return res.status(503).json({ success: false, message: "Service temporarily unavailable" });
+  }
 });
 
 const frontendDist = path.resolve(__dirname, "../frontend/dist");

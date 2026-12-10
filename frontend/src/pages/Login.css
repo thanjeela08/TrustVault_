@@ -175,6 +175,18 @@
   padding-right: 48px;
 }
 
+/* Use the app's password toggle instead of the browser's native reveal button. */
+.password-input-wrapper input::-ms-reveal,
+.password-input-wrapper input::-ms-clear {
+  display: none;
+}
+
+.password-input-wrapper input::-webkit-credentials-auto-fill-button {
+  visibility: hidden;
+  display: none !important;
+  pointer-events: none;
+}
+
 .password-toggle {
   position: absolute;
   top: 50%;

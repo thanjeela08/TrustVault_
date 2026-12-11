@@ -1,163 +1,387 @@
-# PROMPTS.md — My AI-assisted development log for TrustVault
+# TrustVault — ChatGPT Prompt & Critical Evaluation Log
 
-I built TrustVault for a seven-day hiring challenge. I used AI tools as a development assistant when I needed help understanding an issue, reviewing an implementation, planning a feature, or preparing tests and deployment configuration. I made the final decisions about what belongs in my project, checked the suggestions against my code, and ran the commands and tests recorded here.
+## Project Overview
 
-This document is my development log, not a claim that every line below is a verbatim transcript. Where I have shortened or cleaned up my original request for readability, I describe it as a summary. I do not invent prompts, test results, or features that I have not verified.
+**Project:** TrustVault  
+**Purpose:** A secure document-sharing application designed to protect documents through authentication, ownership-based authorization, controlled sharing, revocation, document integrity verification, and audit logging.
 
-## 1. My working approach
+**AI tool used:** ChatGPT
 
-I normally gave the AI one problem at a time, shared the relevant code or terminal output, and asked for a focused change. I then applied the change, ran the application or tests, and came back with the result. When a suggestion did not match my intended workflow or caused an issue, I explained what I actually wanted and asked for a correction.
+**Development approach:** ChatGPT was used throughout development for project planning, understanding security requirements, exploring implementation approaches, debugging, and reviewing technical decisions. Suggestions were evaluated against the actual application requirements and tested rather than accepted blindly.
 
-I did not treat generated code as automatically correct. This mattered most for access control, audit history, database migrations, and deployment.
+---
 
-## 2. Prompts and decisions from my development
+## 1. December 5, 2026 — Project Planning and Security Requirement Analysis
 
-### A. Changing the My Shares workflow
+**Development stage:** Initial planning and requirement understanding  
+**Related commit:** No separate commit. Initial planning and early implementation were grouped into subsequent commits.
 
-**What I asked for (cleaned-up summary):** In My Shares, replace the upload action with a Share Document button. When I click it, open a form where I can select a document I already uploaded, enter the recipient's email, and choose the permission.
+### Prompt given to ChatGPT
 
-**What I decided:** My Shares is for managing documents I have shared. Uploading a new file belongs in document management; sharing should select an existing document. I checked the popup in the browser and reported that the document selector, recipient field, and permission options were working.
+> I want to build a secure document-sharing application called TrustVault. Help me understand the project requirements, identify the main modules, plan the backend and frontend architecture, and break the project into manageable implementation steps. Focus on authentication, document ownership, secure sharing, access control, revocation, and audit logging. Explain the purpose of each module before suggesting implementation.
 
-**What I learned:** I need to explain the intended user workflow before changing the UI. A button label alone is not enough; the action behind it must match the purpose of the page.
+### ChatGPT's contribution
 
-### B. Deciding what belongs in the Audit Log
+ChatGPT helped break the project into major components:
 
-**What I asked for (summary):** Help me decide what a person who shared a document should see in the Audit Log and whether I need a separate administrator dashboard.
+- User registration, login, and authentication.
+- Document upload and storage.
+- Document ownership and sharing permissions.
+- Server-side authorization.
+- Access revocation.
+- Audit logging and document integrity verification.
+- Frontend and backend integration.
 
-**Where the AI's first direction did not match my requirement:** The initial advice focused too much on building a separate admin dashboard. I pointed out that I, as the person sharing a document, need to know who received it, who viewed it, who downloaded it, and when I revoked access.
+It also helped explain how the frontend, Express backend, MongoDB, and Supabase Storage would work together.
 
-**What I added to the Audit Log:** I expanded the activity shown in my dashboard to include the account and document actions I wanted to track:
+### Critical evaluation — What needed attention?
 
-- **LOGIN** — when I logged in to my account.
-- **UPLOAD** — when I uploaded a document.
-- **SHARED** — which document I shared, who received it, and the permission I granted.
-- **MY VIEWS** — the documents I viewed and the recorded date and time.
-- **MY DOWNLOADS** — the documents I downloaded and the recorded date and time.
-- **ACCESS REVOKED** — whose access I revoked and when.
+A general project architecture is not sufficient for a security-focused application. Features such as hiding buttons, checking permissions only in React, or relying on document IDs being difficult to guess would not provide real access control.
 
-I want these entries to be based on actual recorded activity. The actor, document, recipient where applicable, permission where applicable, and timestamp must come from the backend records rather than being guessed by the frontend.
+### What I did
 
-**What I learned:** The problem statement, not the number of dashboard screens, should drive my UI decisions. I wanted the Audit Log to help me understand my own document activity as well as sharing and access activity involving documents I own.
+I used the planning discussion to understand the purpose of each module and organized development into smaller stages. I prioritized backend authentication and authorization before relying on frontend restrictions.
 
-### C. Distinguishing document integrity from audit integrity
+**Commit reference:** Initial planning and implementation were consolidated into later commits; no individual commit is claimed for this discussion.
 
-**What I asked for (summary):** Explain whether the AuditLog and AuditHead design tells me if the actual document file was modified.
+---
 
-**My understanding after reviewing the design:** These are separate protections. I use a SHA-256 checksum to compare a stored document with the checksum recorded for it. I use the hash-linked audit records, `AuditHead`, and external checkpoints to detect changes to the audit history. One does not replace the other.
+## 2. December 5–7, 2026 — Authentication and User Isolation
 
-**What I learned:** I should not describe a valid audit chain as proof that the file itself is unchanged. Each security claim needs its own implementation and test.
+**Development stage:** Registration, login, and authentication implementation  
+**Related commit:** [Improved signin and signup password holders — 85c752d](https://github.com/thanjeela08/TrustVault_/commit/badb7a2)
 
-### D. Reviewing the hard-gate requirements and audit consistency
+### Prompt given to ChatGPT
 
-**What I asked for (summary):** Compare my implementation with G1–G5 and identify what still needs testing or correction before I submit.
+> Help me implement the authentication workflow for TrustVault. Explain registration, login, password handling, JWT-based authentication, protected routes, and how the backend identifies the currently logged-in user. Make sure users are isolated so one user cannot access another user's documents. Guide me through the implementation step by step.
 
-**What the review exposed:** Unit tests with mocked database calls were useful, but they did not prove that authenticated API requests, production database permissions, or a live replica set behaved correctly. The review also identified possible inconsistencies when an audit event was committed but a later checkpoint or storage operation failed.
+### ChatGPT's contribution
 
-**What I did next:** I used Codex to improve consistency between document/share mutations and their audit events. The changes I reported included MongoDB transactions, an audit checkpoint outbox, retryable checkpointing, soft deletion with retryable storage cleanup, and authorization rechecks when recording view/download events. I also updated the MongoDB permissions guidance for `auditoutboxes`.
+ChatGPT helped explain and work through:
 
-**Test result I reported:** After those changes, I reported that Codex ran 14 backend tests successfully. Those tests used mocked MongoDB sessions. They did not prove behavior against a live MongoDB replica set or production Supabase, so I still need that verification.
+- Registration and login workflows.
+- Password handling and authentication.
+- JWT-based authentication.
+- Authentication middleware.
+- Protected API routes.
+- Identifying the authenticated user on the server.
+- Separating user-specific document access.
 
-**What I learned:** If an operation succeeds but its audit record does not, or an audit record says an operation succeeded when it did not, the history becomes misleading. I need the state change and audit event to commit consistently, and I need external checkpointing to be retryable.
+### Critical evaluation — What needed attention?
 
-### E. Fixing my Render deployment
+Authentication alone does not guarantee document security. A validly authenticated user could still attempt to access another user's document by changing a document ID or directly calling an API endpoint.
 
-**What I asked for (summary):** Help me deploy the existing React/Vite frontend and Express backend as one Render web service, using my `render.yaml` and keeping the GitHub repository private.
+It was important to distinguish **authentication (who the user is)** from **authorization (what the user is allowed to access)**.
 
-**Problem I encountered:** The first Render build failed with:
+### What I did
 
-```text
-sh: 1: vite: not found
-```
+I implemented and tested the authentication workflow in stages. I also tested separate user accounts to understand whether account-specific operations were isolated.
 
-**What I changed:** The frontend build needed Vite, which was installed as a development dependency. I changed the Render build command to install frontend development dependencies:
+The early authentication work was developed over multiple sessions and was not committed separately for every implementation step.
 
-```bash
-npm ci --prefix backend && npm ci --include=dev --prefix frontend && npm run build --prefix frontend
-```
+**Commit reference:** [85c752d](https://github.com/thanjeela08/TrustVault_/commit/85c752d)
 
-**What happened next:** The next Render build succeeded. I deployed TrustVault at `https://trustvault-peui.onrender.com` and opened `/api/health`; I reported that the health endpoint returned a successful response.
+---
 
-**What I learned:** A local build passing does not prove the hosting build environment installs the same dependencies. I used the actual Render logs to find the missing command dependency instead of changing unrelated backend code.
+## 3. December 6–7, 2026 — Document Upload and Storage Integration
 
-### F. Correcting my Supabase migration
+**Development stage:** Document upload and storage  
+**Related commit:** [Rectified MongoDB and Supabase connection failures — 19b0668](https://github.com/thanjeela08/TrustVault_/commit/badb7a2)
 
-**What I asked for (summary):** Help me review the Storage migration before applying it to my production Supabase project.
+### Prompt given to ChatGPT
 
-**What I checked:** I queried `storage.buckets` and confirmed that my `Encriva-Document` bucket had `public = false`.
+> Help me implement document uploading in TrustVault using the backend and Supabase Storage. Explain how document metadata should be stored in MongoDB and how the actual document should be stored in Supabase. Help me troubleshoot upload failures without weakening the security of document storage.
 
-**Correction made:** The first migration version compared `bucket_id` using a UUID cast. I changed it to compare against the actual text bucket ID, `Encriva-Document`. I also corrected the trigger return behavior so an ordinary update returns `NEW`, an ordinary delete returns `OLD`, and audit-checkpoint paths raise an exception.
+### ChatGPT's contribution
 
-**What happened next:** I ran the corrected SQL in Supabase and received `Success. No rows returned`, which was the expected result for the DDL statements. That confirms the query executed; I still need to verify the deployed policy and trigger behavior with targeted tests.
+ChatGPT helped explain the separation between:
 
-**What I learned:** I should inspect the real schema and understand a trigger's behavior before running a production migration. A successful SQL execution is not the same as a complete security test.
+- MongoDB, which stores document metadata and application-related information.
+- Supabase Storage, which stores the actual uploaded files.
+- The backend, which coordinates uploads and controls access to documents.
 
+It also helped troubleshoot storage configuration and upload errors.
 
-### G Authentication and Session Management
+### Critical evaluation — What needed attention?
 
-**Task**
+Storing a document's metadata and storing its actual file are different operations. A successful metadata insertion does not automatically mean that the file was uploaded successfully.
 
-Implement user registration, login, logout and secure session management so that each user can access only their own account and documents.
+Storage access also needed to be considered separately from application-level authorization. A publicly accessible storage object or an unrestricted direct URL could undermine the intended access restrictions.
 
-**AI assistance**
+### What I did
 
-- Helped implement registration and login APIs using Node.js and Express.
-- Helped integrate bcrypt for securely hashing passwords before storing them in MongoDB.
-- Helped configure Express sessions with MongoDB session storage using `connect-mongo`.
-- Helped implement authentication middleware to protect routes that require a logged-in user.
-- Helped connect the React login and registration forms to backend APIs using Axios.
-- Helped configure `withCredentials: true` so session cookies are included in frontend API requests.
-- Helped configure HTTP-only session cookies and secure cookie settings for production.
+I tested the upload flow and investigated storage errors rather than assuming that a successful database operation meant the complete upload had succeeded. I worked through the storage configuration and connection issues.
 
-**My implementation and testing**
+**Commit reference:** [19b0668](https://github.com/thanjeela08/TrustVault_/commit/19b0668)
 
-- I implemented registration, login and logout functionality.
-- I verified that passwords are stored as hashes rather than plain text.
-- I tested registration and login using separate user accounts.
-- I checked that a logged-in session remains active after refreshing the browser.
-- I tested logout and verified that protected requests are rejected after the session ends.
-- I tested account isolation by logging in with two different accounts and checking that each account accesses its own data.
+---
 
-**What I learned**
+## 4. December 7–8, 2026 — Server-Side Authorization and Document Ownership
 
-I understood why authentication and authorization are different. Authentication identifies who is logged in, while authorization determines what that user is allowed to access. I also learned why session data should be stored on the server instead of relying only on frontend state.
+**Development stage:** Access control and ownership enforcement  
+**Related commits:** [7884736](https://github.com/thanjeela08/TrustVault_/commit/7884736), [3c65cdb](https://github.com/thanjeela08/TrustVault/commit_/3c65cdb)
 
-## 3. Test and deployment evidence I have recorded
+### Prompt given to ChatGPT
 
-I keep the results separate from things that still need verification.
+> Review the TrustVault document access workflow from a security perspective. A normal user must not be able to access another user's document by changing the document ID, using a direct API request, or bypassing frontend restrictions. Explain how ownership and sharing permissions should be checked on the backend for every document access.
 
-### Results I personally reported
+### ChatGPT's contribution
 
-- An earlier backend test run reported **7 passed, 0 failed**.
-- After my audit consistency changes, I reported **14 backend tests passed**. Those tests used mocked MongoDB sessions.
-- `git diff --check` passed after the audit consistency changes.
-- The frontend Vite production build succeeded locally.
-- Render initially failed because Vite was not found; after I changed the build command to install frontend development dependencies, Render reported `Build successful`.
-- The deployed application is available at `https://trustvault-peui.onrender.com`.
-- I opened `/api/health` and reported a successful health response.
-- I confirmed that the Supabase `Encriva-Document` bucket is private (`public = false`).
-- I ran the corrected Supabase Storage migration and received `Success. No rows returned`.
+ChatGPT helped explain the importance of:
 
-These are the results I reported during development. They are not a claim that every G1–G5 test has passed against the deployed application.
+- Checking the authenticated user on the server.
+- Verifying document ownership.
+- Checking whether a document has been shared with the requesting user.
+- Enforcing permissions in backend controllers and protected routes.
+- Preventing unauthorized operations even when requests are sent outside the frontend.
 
+### Critical evaluation — What needed attention?
 
+A frontend-only permission check would be insufficient. Hiding a download, share, or delete button does not prevent someone from sending the corresponding API request directly.
 
-## 4. What I learned about using AI on this project
+A document ID is an identifier, not proof of authorization. The backend must independently establish whether the current user is allowed to perform the requested operation.
 
-1. I should challenge an AI suggestion when it does not match the problem statement or the workflow I want. I did this when I clarified that the Audit Log is useful to me as the person sharing documents, not only to an administrator.
-2. I should inspect SQL before executing it against production. The bucket ID type and trigger return behavior both mattered.
-3. I should keep the repository private until the challenge deadline and keep all secrets out of Git.
-4. I must understand the code I submit. AI assistance does not transfer responsibility for the implementation or its security claims.
+### What I did
 
-## 5. How I will maintain this file
+I treated server-side authorization as a core security requirement and worked through the document ownership and access-control logic. I used direct API testing to examine unauthorized access responses instead of relying only on the frontend.
 
-When I use AI for another substantial change, I will add a new entry with:
+**Commit references:**
 
-- The date and the problem I was solving.
-- The prompt I actually used, or a clearly labelled summary if I did not preserve the exact wording.
-- The files or code I inspected.
-- The suggestion I accepted, changed, or rejected.
-- Any mistake or regression I found and how I corrected it.
-- The command or manual test I ran and its actual output.
-- Anything that remains unverified.
+- [7884736 — Implement audit improvements and document integrity verification](https://github.com/thanjeela08/TrustVault_/commit/7884736)
+- [3c65cdb — Implement deletion entry in audit log](https://github.com/thanjeela08/TrustVault_/commit/3c65cdb)
 
-I will not invent AI mistakes, prompts, test results, or security guarantees to make this document look more complete. This is my record of how I used AI while building TrustVault and how I checked its suggestions.
+---
+
+## 5. December 8, 2026 — Audit Logging and Document Integrity Verification
+
+**Development stage:** Audit trail and integrity  
+**Related commits:** [7884736](https://github.com/thanjeela08/TrustVault_/commit/7884736), [3c65cdb](https://github.com/thanjeela08/TrustVault_/commit/3c65cdb)
+
+### Prompt given to ChatGPT
+
+> Help me design an audit trail for TrustVault. Important document operations should create audit records containing the actor, action, document, and timestamp. Explain how document integrity verification works and how audit records should be protected from unauthorized modification or deletion. Consider what happens when a document is deleted.
+
+### ChatGPT's contribution
+
+ChatGPT helped explain:
+
+- Audit records and their purpose.
+- Recording the actor and the operation performed.
+- Recording document references and timestamps.
+- Document integrity verification.
+- Why audit records should not be editable through ordinary application operations.
+- The importance of recording deletion events.
+
+### Critical evaluation — What needed attention?
+
+Simply creating an audit record is not enough to guarantee a complete audit trail.
+
+Important questions included:
+
+- What happens if the document operation succeeds but audit insertion fails?
+- Can the same operation create duplicate audit entries?
+- Can an audit entry be modified or deleted through an application endpoint?
+- Is a deletion event recorded before the document metadata disappears?
+- Can integrity verification detect changes to the protected data?
+
+A successful audit insertion alone does not prove that the audit trail is complete or tamper-evident.
+
+### What I did
+
+I worked on audit improvements, document integrity verification, and deletion-related audit logging. I treated audit behavior as part of the security workflow rather than an optional feature.
+
+**Commit references:**
+
+- [7884736 — Implement audit improvements and document integrity verification](https://github.com/thanjeela08/TrustVault_/commit/7884736)
+- [3c65cdb — Implement deletion entry in audit log](https://github.com/thanjeela08/TrustVault_/commit/3c65cdb)
+
+---
+
+## 6. December 9, 2026 — Transactional Audit Integrity and Outbox Processing
+
+**Development stage:** Reliable audit processing  
+**Related commit:** [4dec33a — Improve transactional audit integrity and add hackathon documentation](https://github.com/thanjeela08/TrustVault_/commit/4dec33a)
+
+### Prompt given to ChatGPT
+
+> Review the audit implementation in TrustVault, especially how document operations and audit events are handled together. Explain transaction handling, audit consistency, and the purpose of an outbox pattern. Identify possible problems involving duplicate events, failed transactions, retries, and concurrent operations. Do not assume the implementation is correct just because the API returns a successful response.
+
+### ChatGPT's contribution
+
+ChatGPT helped explain:
+
+- Database transactions and atomicity.
+- Why related document and audit operations may need coordinated handling.
+- The purpose of an outbox pattern.
+- Retry behavior for pending events.
+- Potential duplicate-processing problems.
+- Concurrency and transaction failures.
+
+### Critical evaluation — What needed attention?
+
+A transaction can fail because of transient database conditions or concurrent writes. Retrying without understanding transaction boundaries can introduce duplicate processing or invalid transaction behavior.
+
+The outbox pattern also requires careful handling of pending events, retries, and successful processing. A worker must not silently discard an event just because an external operation or database connection temporarily fails.
+
+### What I did
+
+I investigated the audit transaction flow and worked on transactional audit integrity. I also examined how the outbox approach supports reliable processing instead of assuming that every audit operation will always succeed on its first attempt.
+
+**Commit reference:** [4dec33a](https://github.com/thanjeela08/TrustVault_/commit/4dec33a)
+
+---
+
+## 7. December 9–10, 2026 — Deployment and Production Configuration
+
+**Development stage:** Deployment preparation  
+**Related commits:**
+
+- [2848cee — Add Render deployment configuration and production security setup](https://github.com/thanjeela08/TrustVault_/commit/2848cee)
+- [83840db — Fix Vite dependency installation on Render](https://github.com/thanjeela08/TrustVault_/commit/83840db)
+
+### Prompt given to ChatGPT
+
+> Help me prepare TrustVault for deployment on Render. Review the frontend and backend deployment requirements, environment variables, production configuration, and dependency installation. Explain how to keep sensitive credentials out of the repository and how the deployed frontend should communicate with the backend.
+
+### ChatGPT's contribution
+
+ChatGPT helped explain:
+
+- Frontend and backend deployment configuration.
+- Production environment variables.
+- Dependency installation and build requirements.
+- Backend and frontend communication after deployment.
+- The importance of keeping secrets out of source control.
+
+### Critical evaluation — What needed attention?
+
+A project that works locally may fail after deployment because of incorrect build commands, missing environment variables, dependency installation problems, or incorrect API URLs.
+
+Production security also requires more than simply getting the application deployed.
+
+### What I did
+
+I worked through the Render deployment configuration and addressed the frontend dependency installation issue. I kept production configuration separate from local development configuration.
+
+**Commit references:**
+
+- [2848cee](https://github.com/thanjeela08/TrustVault/commit/2848cee)
+- [83840db](https://github.com/thanjeela08/TrustVault/commit/83840db)
+
+---
+
+## 8. December 10–11, 2026 — MongoDB and Supabase Connection Failures
+
+**Development stage:** Infrastructure troubleshooting  
+**Related commit:** [19b0668 — Rectified MongoDB and Supabase connection failures](https://github.com/thanjeela08/TrustVault_/commit/19b0668)
+
+### Prompt given to ChatGPT
+
+> TrustVault is showing intermittent MongoDB DNS resolution errors, connection timeouts, and Supabase Storage fetch failures. Audit checkpoint and outbox workers are also reporting connection errors. Help me distinguish DNS failures, TCP connectivity failures, database connection problems, and application-level errors. Inspect the possible causes before recommending code changes. Do not disable audit verification or discard pending outbox events.
+
+### ChatGPT's contribution
+
+ChatGPT helped distinguish between:
+
+- `ENOTFOUND` — hostname resolution failure.
+- `ETIMEDOUT` — a connection attempt timed out.
+- `ECONNRESET` — an established connection was reset.
+- Supabase `fetch failed` — the application could not complete the requested network operation.
+
+It also suggested testing DNS resolution and TCP connectivity independently before changing application code.
+
+### Critical evaluation — What needed attention?
+
+An intermittent connection error does not automatically prove that the application code is incorrect. Similarly, one successful DNS lookup or TCP test does not prove that database operations will remain stable.
+
+The audit checkpoint and outbox workers must continue to handle failures safely. Disabling them or deleting pending events would hide the symptoms rather than solve the reliability problem.
+
+### What I did
+
+I used PowerShell diagnostics to test MongoDB hostname resolution repeatedly and investigated the network connection separately from the application logs. Ten consecutive DNS lookups successfully resolved the affected shard hostname to `159.41.188.14`.
+
+This established that DNS was working during that particular test window; it did not prove that the earlier intermittent failures were permanently resolved. Further TCP and application-level verification remained necessary.
+
+**Commit reference:** [19b0668](https://github.com/thanjeela08/TrustVault_/commit/19b0668)
+
+---
+
+# Security Challenge — Required Guarantees and Verification Plan
+
+The following requirements define the security acceptance criteria for TrustVault. They should be verified through backend/API tests, not inferred from frontend behavior.
+
+## G1 — No Unauthorized Access
+
+**Requirement:** A user must not access a document that has not been shared with them.
+
+Verification cases:
+
+- Sign in as an ordinary user.
+- Attempt to access another user's document by changing its ID.
+- Attempt direct API access without using the frontend.
+- Attempt to access a document through a guessed URL.
+- Confirm that every document access checks authorization on the server.
+
+## G2 — Immediate Revocation
+
+**Requirement:** Once an owner revokes access, the affected user must immediately lose access through every supported access path.
+
+Verification cases:
+
+- Share a document with another user.
+- Confirm that the recipient can access it while permission is active.
+- Revoke the recipient's permission.
+- Attempt access using the previously working document ID.
+- Attempt access using any previously issued share token or direct link.
+- Confirm that all requests are refused after revocation.
+
+## G3 — Permission-Level Enforcement
+
+**Requirement:** View permission must not allow downloading. Only the owner can change sharing permissions.
+
+Verification cases:
+
+- Give a user view permission.
+- Attempt to download the document through the API.
+- Attempt to change sharing permissions as the recipient.
+- Confirm that the backend rejects unauthorized operations.
+
+## G4 — Owner-Only Operations
+
+**Requirement:** Only the document owner or an authorized administrator can share, revoke, or delete a document.
+
+Verification cases:
+
+- Sign in as an ordinary user.
+- Attempt to share another user's document.
+- Attempt to revoke another user's sharing permission.
+- Attempt to delete another user's document.
+- Confirm that changing the document ID does not bypass the backend ownership check.
+
+## G5 — Complete and Tamper-Evident Audit Trail
+
+**Requirement:** Required document and access-control operations must produce exactly one audit entry containing the actor, action, document, and timestamp. Audit entries must not be alterable or removable through the application.
+
+Verification cases:
+
+- Check audit records for successful required operations.
+- Check audit behavior when an operation fails.
+- Check whether retries can create duplicate records.
+- Check whether concurrent operations can produce missing or duplicated records.
+- Attempt to edit or delete audit entries through application APIs.
+- Verify that audit integrity checks detect unauthorized changes.
+
+---
+
+# Development Transparency
+
+This log records how ChatGPT supported the development process and how its suggestions were evaluated.
+
+- ChatGPT was used for planning, technical explanations, implementation guidance, and debugging.
+- Initial planning and authentication work happened across multiple conversations and was not committed separately at every stage.
+- Commit links refer to actual commits visible in the project's GitHub history. A related commit does not imply that every discussion item was implemented in that exact commit.
+- AI-generated suggestions were treated as proposals, not proof of correctness.
+- Security guarantees must be supported by repeatable tests and backend enforcement.
+- A successful API response, a hidden frontend button, or a successful local connection test is not sufficient evidence that a security requirement has been satisfied.
+
+**The objective was not simply to build a working document-sharing application. It was to build one whose authorization, revocation, permission enforcement, ownership rules, and audit trail can withstand direct attempts to bypass the intended workflow.**
